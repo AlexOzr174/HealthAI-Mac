@@ -1,0 +1,10 @@
+macos/build/
+HealthAI.app/
+models/
+runtime/
+database/*.db
+database/photo_corrections/
+notifications/
+settings.env
+.DS_Store
+*.log
