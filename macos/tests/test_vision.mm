@@ -3,11 +3,17 @@
 #import "HAPaths.hpp"
 #import "HAVision.hpp"
 
+#include <stdlib.h>
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc < 2) {
             fprintf(stderr, "usage: test_vision image\n");
             return 2;
+        }
+        if (NSProcessInfo.processInfo.environment[@"HEALTHAI_ROOT"].length == 0) {
+            NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:@"healthai_vision_test"];
+            setenv("HEALTHAI_ROOT", root.UTF8String, 1);
         }
         NSError *error = nil;
         if (!HAOpenDatabase(HADatabasePath(), &error)) {

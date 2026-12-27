@@ -1,5 +1,6 @@
 #import "HAAppDelegate.hpp"
 #import "HAMainController.hpp"
+#import "HABootstrap.hpp"
 #import "HADatabase.hpp"
 #import "HAModels.hpp"
 #import "HAModules.hpp"
@@ -55,18 +56,24 @@
 }
 
 - (void)showBootWindow {
-    _bootWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 460, 140)
+    _bootWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 480, 156)
                                               styleMask:(NSWindowStyleMaskTitled)
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO];
     _bootWindow.title = @"HealthAI";
     NSView *content = _bootWindow.contentView;
-    _bootLabel = [NSTextField labelWithString:@"Проверяю модели приложения..."];
-    _bootLabel.frame = NSMakeRect(20, 88, 420, 24);
-    _bootBar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(20, 48, 420, 20)];
+    NSTextField *title = [NSTextField labelWithString:@"Подготовка HealthAI"];
+    title.font = [NSFont systemFontOfSize:18 weight:NSFontWeightSemibold];
+    title.frame = NSMakeRect(24, 108, 432, 24);
+    _bootLabel = [NSTextField labelWithString:@"Проверяю файлы приложения..."];
+    _bootLabel.font = [NSFont systemFontOfSize:13];
+    _bootLabel.textColor = NSColor.secondaryLabelColor;
+    _bootLabel.frame = NSMakeRect(24, 78, 432, 22);
+    _bootBar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(24, 42, 432, 16)];
     _bootBar.minValue = 0;
     _bootBar.maxValue = 100;
     _bootBar.indeterminate = NO;
+    [content addSubview:title];
     [content addSubview:_bootLabel];
     [content addSubview:_bootBar];
     [_bootWindow center];
@@ -83,7 +90,9 @@
                                             backing:NSBackingStoreBuffered
                                               defer:NO];
     _window.title = @"HealthAI";
-    _window.minSize = NSMakeSize(980, 640);
+    _window.minSize = NSMakeSize(1100, 700);
+    _window.restorable = NO;
+    [_window setFrame:NSMakeRect(80, 80, 1180, 760) display:YES];
     _window.contentViewController = _controller;
     _window.titlebarAppearsTransparent = NO;
     [_window center];
@@ -106,25 +115,17 @@
         return;
     }
 
-    NSError *error = nil;
-    if (!HAOpenDatabase(HADatabasePath(), &error)) {
-        NSAlert *alert = [[NSAlert alloc] init];
-        alert.messageText = @"Не удалось открыть базу данных";
-        alert.informativeText = error.localizedDescription ?: @"";
-        [alert runModal];
-        [NSApp terminate:nil];
-        return;
-    }
-
-    if ([NSProcessInfo.processInfo.environment[@"HEALTHAI_SKIP_MODEL_BOOTSTRAP"] isEqualToString:@"1"]) {
-        [self openMainWindow];
-        return;
-    }
-
     [self showBootWindow];
+    BOOL skipModels = [NSProcessInfo.processInfo.environment[@"HEALTHAI_SKIP_MODEL_BOOTSTRAP"] isEqualToString:@"1"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *bootError = nil;
-        BOOL ok = HAEnsureModels(^(NSInteger percent, NSString *message) {
+        BOOL ok = skipModels ? HAPrepareLocalFiles(^(NSInteger percent, NSString *message) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self->_bootBar.doubleValue = percent;
+                self->_bootLabel.stringValue = message ?: @"";
+            });
+        }, &bootError)
+                             : HAPrepareWorkspace(^(NSInteger percent, NSString *message) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 self->_bootBar.doubleValue = percent;
                 self->_bootLabel.stringValue = message ?: @"";
@@ -133,8 +134,16 @@
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!ok) {
                 NSAlert *alert = [[NSAlert alloc] init];
-                alert.messageText = @"Модели подготовлены не полностью";
-                alert.informativeText = bootError.localizedDescription ?: HAVerifyModels()[@"message"];
+                NSString *text = bootError.localizedDescription ?: @"";
+                BOOL corrupt = [text containsString:@"повреждена"] || [text containsString:@"таблиц"];
+                alert.messageText = corrupt ? @"База данных повреждена" : @"Подготовка не завершена";
+                alert.informativeText = text.length > 0 ? text : (HAVerifyModels()[@"message"] ?: @"");
+                if (corrupt) {
+                    [alert addButtonWithTitle:@"Закрыть"];
+                    [alert runModal];
+                    [NSApp terminate:nil];
+                    return;
+                }
                 [alert addButtonWithTitle:@"Продолжить"];
                 [alert runModal];
             }

@@ -8,6 +8,7 @@ static NSString *HARussianFoodName(NSString *identifier) {
     NSDictionary *map = @{
         @"banana" : @"Банан",
         @"orange" : @"Апельсин",
+        @"citrus" : @"Апельсин",
         @"lemon" : @"Апельсин",
         @"apple" : @"Яблоко",
         @"granny smith" : @"Яблоко",
@@ -32,6 +33,42 @@ static NSString *HARussianFoodName(NSString *identifier) {
         }
     }
     return identifier;
+}
+
+static BOOL HALooksLikeFood(NSString *identifier) {
+    NSString *key = identifier.lowercaseString ?: @"";
+    if (key.length == 0) {
+        return NO;
+    }
+    NSString *mapped = HARussianFoodName(identifier);
+    if (![mapped isEqualToString:identifier] || HAProductByName(mapped)) {
+        return YES;
+    }
+    static NSArray<NSString *> *needles;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        needles = @[
+            @"food", @"fruit", @"vegetable", @"meal", @"dish", @"cuisine", @"pizza", @"burger",
+            @"banana", @"apple", @"orange", @"lemon", @"bread", @"rice", @"pasta", @"soup",
+            @"salad", @"cake", @"cookie", @"cheese", @"egg", @"meat", @"chicken", @"fish",
+            @"sushi", @"sandwich", @"taco", @"noodle", @"steak", @"bacon", @"yogurt",
+            @"ice cream", @"chocolate", @"dessert", @"breakfast", @"lunch", @"dinner",
+            @"snack", @"beverage", @"coffee", @"tea", @"juice", @"smoothie", @"broccoli",
+            @"cucumber", @"bagel", @"bakery", @"spaghetti", @"omelet", @"hotdog", @"burrito",
+            @"waffle", @"pancake", @"doughnut", @"donut", @"pie", @"muffin", @"croissant",
+            @"potato", @"tomato", @"corn", @"carrot", @"mushroom", @"avocado", @"strawberry",
+            @"grape", @"watermelon", @"pineapple", @"peach", @"pear", @"cherry", @"mango",
+            @"cereal", @"oatmeal", @"seafood", @"shrimp", @"ham", @"pork", @"beef", @"sausage",
+            @"milk", @"honey", @"candy", @"popcorn", @"fries", @"nachos", @"tofu", @"dumpling",
+            @"ramen", @"curry", @"kebab", @"wrap", @"bowl"
+        ];
+    });
+    for (NSString *needle in needles) {
+        if ([key containsString:needle]) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 static VNFeaturePrintObservation *HAUnarchivePrint(NSData *data) {
@@ -116,21 +153,41 @@ NSDictionary *HAClassifyFoodPhoto(NSString *imagePath, NSError **error) {
     }
 
     VNClassificationObservation *best = nil;
+    VNClassificationObservation *bestSpecific = nil;
+    VNClassificationObservation *top = request.results.firstObject;
     for (VNClassificationObservation *item in request.results) {
-        if (item.confidence < 0.08) {
+        if (item.confidence < 0.08 || !HALooksLikeFood(item.identifier)) {
             continue;
         }
-        NSString *mapped = HARussianFoodName(item.identifier);
-        if (HAProductByName(mapped) || ![mapped isEqualToString:item.identifier]) {
+        if (!best || item.confidence > best.confidence) {
             best = item;
-            break;
         }
-        if (!best) {
-            best = item;
+        NSString *mapped = HARussianFoodName(item.identifier);
+        BOOL specific = HAProductByName(mapped) || ![mapped isEqualToString:item.identifier];
+        if (specific && (!bestSpecific || item.confidence > bestSpecific.confidence)) {
+            bestSpecific = item;
         }
     }
-    if (!best) {
-        best = request.results.firstObject;
+    if (bestSpecific && bestSpecific.confidence >= 0.10) {
+        best = bestSpecific;
+    }
+    const BOOL foodFound = best && best.confidence >= 0.10;
+    if (!foodFound) {
+        return @{
+            @"source" : @"vision",
+            @"no_food" : @YES,
+            @"name" : @"Еды на фото нет",
+            @"label" : top.identifier ?: @"",
+            @"grams" : @0,
+            @"calories" : @0,
+            @"protein" : @0,
+            @"fat" : @0,
+            @"carbs" : @0,
+            @"confidence" : @(best ? best.confidence : 0),
+            @"product_id" : @0,
+            @"feature_print" : print ?: [NSData data],
+            @"note" : @"На этом снимке модель не нашла еду.",
+        };
     }
     NSString *name = HARussianFoodName(best.identifier ?: @"Еда");
     NSDictionary *product = HAProductByName(name);

@@ -1,4 +1,5 @@
 #import "HAModules.hpp"
+#import "HACatalog.hpp"
 #import "HADatabase.hpp"
 #import "HAPaths.hpp"
 
@@ -42,6 +43,7 @@ NSDictionary *HALoadSpecialDiets(void) {
 void HASaveSpecialDiets(NSDictionary *settings) {
     NSData *data = [NSJSONSerialization dataWithJSONObject:settings ?: @{} options:0 error:nil];
     HASaveSpecialDietsJSON([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"{}");
+    HASetDietType(settings[@"pevzner"] ?: @"pevzner_15");
 }
 
 NSString *HAWeekStartForDate(NSDate *date) {
@@ -82,7 +84,7 @@ NSArray<NSDictionary *> *HAShoppingList(NSString *weekStart) {
 NSArray<NSDictionary *> *HARecommendRecipes(void) {
     NSDictionary *user = HALoadUser();
     double target = [user[@"target_calories"] doubleValue] / 3.0;
-    NSArray *recipes = HARecipes(@"");
+    NSArray *recipes = HARecipesForActiveDiet();
     return [recipes sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         double da = fabs([a[@"calories"] doubleValue] - target);
         double db = fabs([b[@"calories"] doubleValue] - target);
@@ -147,24 +149,32 @@ NSDictionary *HAPredictWeight(void) {
 }
 
 static NSString *HANotifyPath(void) {
-    NSString *dir = [HAProjectRoot() stringByAppendingPathComponent:@"notifications"];
+    NSString *dir = HANotificationsDir();
     [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     return [dir stringByAppendingPathComponent:@"config.json"];
 }
 
-NSDictionary *HANotificationConfig(void) {
-    NSData *data = [NSData dataWithContentsOfFile:HANotifyPath()];
-    id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    if ([json isKindOfClass:NSDictionary.class]) {
-        return json;
-    }
+static NSDictionary *HANotificationDefaults(void) {
     return @{
         @"enabled" : @YES,
         @"breakfast" : @"08:00",
         @"lunch" : @"13:00",
         @"dinner" : @"19:00",
+        @"water_morning" : @"08:30",
         @"water" : @"12:00",
+        @"water_afternoon" : @"15:30",
+        @"water_evening" : @"18:00",
     };
+}
+
+NSDictionary *HANotificationConfig(void) {
+    NSData *data = [NSData dataWithContentsOfFile:HANotifyPath()];
+    id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    NSMutableDictionary *merged = [HANotificationDefaults() mutableCopy];
+    if ([json isKindOfClass:NSDictionary.class]) {
+        [merged addEntriesFromDictionary:json];
+    }
+    return merged;
 }
 
 void HASaveNotificationConfig(NSDictionary *config) {
@@ -188,7 +198,10 @@ void HAScheduleNotifications(void) {
         @"breakfast" : @"Пора завтракать",
         @"lunch" : @"Пора обедать",
         @"dinner" : @"Пора ужинать",
-        @"water" : @"Выпейте стакан воды",
+        @"water_morning" : @"Пора выпить стакан воды",
+        @"water" : @"Пора выпить стакан воды",
+        @"water_afternoon" : @"Пора выпить стакан воды",
+        @"water_evening" : @"Пора выпить стакан воды",
     };
     for (NSString *key in titles) {
         NSString *time = config[key];
@@ -196,12 +209,17 @@ void HAScheduleNotifications(void) {
         if (parts.count != 2) {
             continue;
         }
+        NSInteger hour = [parts[0] integerValue];
+        NSInteger minute = [parts[1] integerValue];
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+            continue;
+        }
         NSDateComponents *comps = [[NSDateComponents alloc] init];
-        comps.hour = [parts[0] integerValue];
-        comps.minute = [parts[1] integerValue];
+        comps.hour = hour;
+        comps.minute = minute;
         UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
         content.title = @"HealthAI";
-        content.body = titles[key];
+        content.body = [NSString stringWithFormat:@"%@. Напоминание на %02ld:%02ld.", titles[key], (long)hour, (long)minute];
         UNCalendarNotificationTrigger *trigger = [UNCalendarNotificationTrigger triggerWithDateMatchingComponents:comps repeats:YES];
         UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:key content:content trigger:trigger];
         [center addNotificationRequest:request withCompletionHandler:nil];
@@ -236,10 +254,6 @@ BOOL HAExportMealsPDF(NSString *path, NSError **error) {
     NSData *pdf = [view dataWithPDFInsideRect:view.bounds];
     BOOL ok = [pdf writeToFile:path options:NSDataWritingAtomic error:error];
     return ok;
-}
-
-static NSString *HASettingsPath(void) {
-    return [HAProjectRoot() stringByAppendingPathComponent:@"settings.env"];
 }
 
 NSDictionary *HALoadAPIStatus(void) {

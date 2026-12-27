@@ -28,6 +28,8 @@
 	</array>
 	<key>LSRequiresNativeExecution</key>
 	<true/>
+	<key>CFBundleIconFile</key>
+	<string>HealthAI</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>

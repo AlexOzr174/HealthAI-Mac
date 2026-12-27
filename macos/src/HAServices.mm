@@ -34,7 +34,7 @@ static NSDictionary *HAJSONRequest(NSString *urlString, NSString *method, NSDict
     return [json isKindOfClass:NSDictionary.class] || [json isKindOfClass:NSArray.class] ? json : nil;
 }
 
-NSString *HAOllamaChat(NSString *userText, NSString *profileContext, NSArray<NSDictionary *> *history, NSError **error) {
+static NSArray *HAChatMessages(NSString *userText, NSString *profileContext, NSArray<NSDictionary *> *history) {
     NSMutableArray *messages = [NSMutableArray array];
     [messages addObject:@{
         @"role" : @"system",
@@ -52,9 +52,162 @@ NSString *HAOllamaChat(NSString *userText, NSString *profileContext, NSArray<NSD
         user = [user stringByAppendingFormat:@"\n\nКонтекст профиля: %@", profileContext];
     }
     [messages addObject:@{@"role" : @"user", @"content" : user}];
+    return messages;
+}
+
+@interface HAOllamaStreamClient : NSObject <NSURLSessionDataDelegate>
+@property(nonatomic, strong) NSMutableData *buffer;
+@property(nonatomic, copy) HAChatStreamHandler handler;
+@property(nonatomic, strong) NSURLSession *session;
+@property(nonatomic, assign) BOOL finished;
+@property(nonatomic, assign) BOOL sawContent;
+@end
+
+@implementation HAOllamaStreamClient
+
+- (void)emitDelta:(NSString *)delta done:(BOOL)done error:(NSError *)error {
+    if (self.finished && !done && !error) {
+        return;
+    }
+    if (done || error) {
+        self.finished = YES;
+    }
+    if (self.handler) {
+        self.handler(delta ?: @"", done, error);
+    }
+    if (done || error) {
+        [self.session finishTasksAndInvalidate];
+    }
+}
+
+- (void)consumeLine:(NSData *)lineData {
+    if (lineData.length == 0) {
+        return;
+    }
+    NSError *parseError = nil;
+    id json = [NSJSONSerialization JSONObjectWithData:lineData options:0 error:&parseError];
+    if (![json isKindOfClass:NSDictionary.class]) {
+        return;
+    }
+    NSDictionary *payload = json;
+    NSString *content = payload[@"message"][@"content"];
+    if ([content isKindOfClass:NSString.class] && content.length) {
+        self.sawContent = YES;
+        [self emitDelta:content done:NO error:nil];
+    }
+    if ([payload[@"done"] boolValue]) {
+        if (!self.sawContent) {
+            NSError *empty = [NSError errorWithDomain:@"HealthAI.Chat"
+                                                 code:2
+                                             userInfo:@{NSLocalizedDescriptionKey : @"Локальная модель чата сейчас недоступна."}];
+            [self emitDelta:@"" done:YES error:empty];
+            return;
+        }
+        [self emitDelta:@"" done:YES error:nil];
+    }
+}
+
+- (void)consumeBuffer:(BOOL)flush {
+    const char *bytes = (const char *)self.buffer.bytes;
+    NSUInteger length = self.buffer.length;
+    NSUInteger start = 0;
+    for (NSUInteger i = 0; i < length; ++i) {
+        if (bytes[i] == '\n') {
+            NSData *line = [self.buffer subdataWithRange:NSMakeRange(start, i - start)];
+            [self consumeLine:line];
+            start = i + 1;
+        }
+    }
+    if (start > 0) {
+        [self.buffer replaceBytesInRange:NSMakeRange(0, start) withBytes:NULL length:0];
+    }
+    if (flush && self.buffer.length) {
+        [self consumeLine:self.buffer];
+        [self.buffer setLength:0];
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask didReceiveData:(NSData *)data {
+    (void)session;
+    (void)dataTask;
+    [self.buffer appendData:data];
+    [self consumeBuffer:NO];
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    (void)session;
+    (void)task;
+    [self consumeBuffer:YES];
+    if (self.finished) {
+        return;
+    }
+    if (error) {
+        [self emitDelta:@"" done:YES error:error];
+        return;
+    }
+    if (!self.sawContent) {
+        NSError *empty = [NSError errorWithDomain:@"HealthAI.Chat"
+                                             code:2
+                                         userInfo:@{NSLocalizedDescriptionKey : @"Локальная модель чата сейчас недоступна."}];
+        [self emitDelta:@"" done:YES error:empty];
+        return;
+    }
+    [self emitDelta:@"" done:YES error:nil];
+}
+
+@end
+
+static NSMutableSet<HAOllamaStreamClient *> *HAActiveStreams(void) {
+    static NSMutableSet<HAOllamaStreamClient *> *streams;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        streams = [NSMutableSet set];
+    });
+    return streams;
+}
+
+void HAOllamaChatStream(NSString *userText, NSString *profileContext, NSArray<NSDictionary *> *history, HAChatStreamHandler handler) {
     NSDictionary *payload = @{
         @"model" : @"qwen2.5:3b",
-        @"messages" : messages,
+        @"messages" : HAChatMessages(userText, profileContext, history),
+        @"stream" : @YES,
+        @"options" : @{@"temperature" : @0.52},
+    };
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"http://127.0.0.1:11435/api/chat"]];
+    request.HTTPMethod = @"POST";
+    request.timeoutInterval = 120;
+    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [request setValue:@"application/x-ndjson" forHTTPHeaderField:@"Accept"];
+    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+
+    HAOllamaStreamClient *client = [[HAOllamaStreamClient alloc] init];
+    client.buffer = [NSMutableData data];
+    __weak HAOllamaStreamClient *weakClient = client;
+    client.handler = ^(NSString *delta, BOOL done, NSError *error) {
+        if (handler) {
+            handler(delta, done, error);
+        }
+        if (done || error) {
+            HAOllamaStreamClient *strongClient = weakClient;
+            if (strongClient) {
+                @synchronized(HAActiveStreams()) {
+                    [HAActiveStreams() removeObject:strongClient];
+                }
+            }
+        }
+    };
+    NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    client.session = [NSURLSession sessionWithConfiguration:config delegate:client delegateQueue:nil];
+    @synchronized(HAActiveStreams()) {
+        [HAActiveStreams() addObject:client];
+    }
+    [[client.session dataTaskWithRequest:request] resume];
+}
+
+NSString *HAOllamaChat(NSString *userText, NSString *profileContext, NSArray<NSDictionary *> *history, NSError **error) {
+    NSDictionary *payload = @{
+        @"model" : @"qwen2.5:3b",
+        @"messages" : HAChatMessages(userText, profileContext, history),
         @"stream" : @NO,
         @"options" : @{@"temperature" : @0.52},
     };

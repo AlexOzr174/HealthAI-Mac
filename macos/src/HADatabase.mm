@@ -1,8 +1,11 @@
 #import "HADatabase.hpp"
 #import "HACalculator.hpp"
+#import "HACatalog.hpp"
 #import "HAPaths.hpp"
 
+#include <math.h>
 #include <sqlite3.h>
+#include <string.h>
 
 static sqlite3 *gDB = nullptr;
 
@@ -28,6 +31,34 @@ static BOOL HAExec(const char *sql) {
         return NO;
     }
     return YES;
+}
+
+static int HATableCount(const char *table) {
+    sqlite3_stmt *stmt = nullptr;
+    NSString *sql = [NSString stringWithFormat:@"SELECT COUNT(*) FROM %s", table];
+    if (sqlite3_prepare_v2(gDB, sql.UTF8String, -1, &stmt, nullptr) != SQLITE_OK) {
+        return -1;
+    }
+    int count = -1;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        count = sqlite3_column_int(stmt, 0);
+    }
+    sqlite3_finalize(stmt);
+    return count;
+}
+
+static BOOL HARunIntegrityCheck(void) {
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(gDB, "PRAGMA integrity_check", -1, &stmt, nullptr) != SQLITE_OK) {
+        return NO;
+    }
+    BOOL ok = NO;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        NSString *result = HAText(stmt, 0);
+        ok = [result isEqualToString:@"ok"];
+    }
+    sqlite3_finalize(stmt);
+    return ok;
 }
 
 static void HAEnsureSchema(void) {
@@ -104,14 +135,49 @@ static void HASeedIfEmpty(void) {
            "('Куриная грудка с гречкой','Обед','lunch',30,1,450,42,10,40,'[{\"product\":\"Куриная грудка\",\"amount\":150},{\"product\":\"Гречка\",\"amount\":80}]','Запечь грудку и отварить гречку'),"
            "('Тушёные овощи','Ужин','dinner',25,1,180,6,7,22,'[{\"product\":\"Брокколи\",\"amount\":200}]','Потушить овощи на слабом огне'),"
            "('Греческий йогурт с мёдом','Перекус','snack',5,1,180,12,6,20,'[{\"product\":\"Творог 5%\",\"amount\":150}]','Смешать йогурт и мёд')");
-    HAExec("INSERT INTO achievements(name, title, description, icon, xp_reward, category) VALUES"
-           "('first_meal','Первый приём пищи','Добавьте первую запись в дневник','fork',10,'nutrition'),"
-           "('water_day','Водный баланс','Выпейте 8 стаканов воды за день','drop',10,'activity'),"
-           "('week_streak','Неделя подряд','Ведите дневник 7 дней подряд','flame',20,'streak')");
+    HAEnsureDefaultAchievements();
+}
+
+BOOL HADatabaseTablesPresent(void) {
+    return HATableCount("users") >= 0 && HATableCount("products") >= 0 &&
+           HATableCount("recipes") >= 0 && HATableCount("meals") >= 0;
+}
+
+BOOL HADatabaseIntegrityOK(NSString *path, NSError **error) {
+    if (![NSFileManager.defaultManager fileExistsAtPath:path]) {
+        return YES;
+    }
+    sqlite3 *db = nullptr;
+    if (sqlite3_open_v2(path.fileSystemRepresentation, &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (db) {
+            sqlite3_close(db);
+        }
+        if (error) {
+            *error = HASQLiteError(@"База данных повреждена и не открывается");
+        }
+        return NO;
+    }
+    sqlite3_stmt *stmt = nullptr;
+    BOOL ok = NO;
+    if (sqlite3_prepare_v2(db, "PRAGMA integrity_check", -1, &stmt, nullptr) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW) {
+        const unsigned char *text = sqlite3_column_text(stmt, 0);
+        ok = text && strcmp(reinterpret_cast<const char *>(text), "ok") == 0;
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    if (!ok && error) {
+        *error = HASQLiteError(@"База данных повреждена. Дневник не изменён.");
+    }
+    return ok;
 }
 
 BOOL HAOpenDatabase(NSString *path, NSError **error) {
     HACloseDatabase();
+    BOOL existed = [NSFileManager.defaultManager fileExistsAtPath:path];
+    if (existed && !HADatabaseIntegrityOK(path, error)) {
+        return NO;
+    }
     NSString *dir = path.stringByDeletingLastPathComponent;
     [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     if (sqlite3_open(path.fileSystemRepresentation, &gDB) != SQLITE_OK) {
@@ -121,8 +187,24 @@ BOOL HAOpenDatabase(NSString *path, NSError **error) {
         return NO;
     }
     sqlite3_exec(gDB, "PRAGMA foreign_keys = ON", nullptr, nullptr, nullptr);
+    if (existed && !HARunIntegrityCheck()) {
+        HACloseDatabase();
+        if (error) {
+            *error = HASQLiteError(@"База данных повреждена. Дневник не изменён.");
+        }
+        return NO;
+    }
     HAEnsureSchema();
+    if (!HADatabaseTablesPresent()) {
+        HACloseDatabase();
+        if (error) {
+            *error = HASQLiteError(@"В базе нет обязательных таблиц. Дневник не изменён.");
+        }
+        return NO;
+    }
     HASeedIfEmpty();
+    HAEnsureDefaultAchievements();
+    HAEnsureCatalog();
     return YES;
 }
 
@@ -328,7 +410,7 @@ NSDictionary *HAProductByName(NSString *name) {
 NSArray<NSDictionary *> *HARecipes(NSString *query) {
     sqlite3_stmt *stmt = nullptr;
     sqlite3_prepare_v2(gDB,
-                       "SELECT id, name, category, description, instructions, calories, protein, fat, carbs, prep_time, ingredients "
+                       "SELECT id, name, category, description, instructions, calories, protein, fat, carbs, prep_time, ingredients, suitable_diets "
                        "FROM recipes ORDER BY name",
                        -1, &stmt, nullptr);
     NSMutableArray *rows = [NSMutableArray array];
@@ -346,6 +428,7 @@ NSArray<NSDictionary *> *HARecipes(NSString *query) {
             @"carbs" : @(sqlite3_column_double(stmt, 8)),
             @"prep_time" : @(sqlite3_column_int(stmt, 9)),
             @"ingredients" : HAText(stmt, 10),
+            @"suitable_diets" : HAText(stmt, 11),
         };
         if (needle.length == 0 || [[row[@"name"] lowercaseString] containsString:needle]) {
             [rows addObject:row];
@@ -440,7 +523,7 @@ BOOL HAAddMeal(NSDictionary *meal, NSString *day, NSError **error) {
     sqlite3_bind_double(stmt, 9, [meal[@"carbs"] doubleValue]);
     sqlite3_bind_text(stmt, 10, stamp.UTF8String, -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 11, HANowString().UTF8String, -1, SQLITE_TRANSIENT);
-    const int rc = sqlite3_step(stmt);
+    const int rc =     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
     if (rc != SQLITE_DONE) {
         if (error) {
@@ -448,6 +531,12 @@ BOOL HAAddMeal(NSDictionary *meal, NSString *day, NSError **error) {
         }
         return NO;
     }
+    sqlite3_stmt *xp = nullptr;
+    sqlite3_prepare_v2(gDB, "UPDATE users SET xp=COALESCE(xp,0)+5, level=1+(COALESCE(xp,0)+5)/100 WHERE id=?", -1, &xp, nullptr);
+    sqlite3_bind_int(xp, 1, [user[@"id"] intValue]);
+    sqlite3_step(xp);
+    sqlite3_finalize(xp);
+    HARefreshAchievements();
     return YES;
 }
 
@@ -460,24 +549,327 @@ BOOL HADeleteMeal(int mealId) {
     return rc == SQLITE_DONE;
 }
 
+static int HACountSQL(const char *sql) {
+    sqlite3_stmt *stmt = nullptr;
+    sqlite3_prepare_v2(gDB, sql, -1, &stmt, nullptr);
+    int count = 0;
+    if (stmt && sqlite3_step(stmt) == SQLITE_ROW) {
+        count = sqlite3_column_int(stmt, 0);
+    }
+    sqlite3_finalize(stmt);
+    return count;
+}
+
+static void HAAddXP(int amount) {
+    NSDictionary *user = HALoadUser();
+    if (user.count == 0 || amount <= 0) {
+        return;
+    }
+    sqlite3_stmt *stmt = nullptr;
+    sqlite3_prepare_v2(gDB, "UPDATE users SET xp=COALESCE(xp,0)+?, level=1+(COALESCE(xp,0)+?)/100 WHERE id=?", -1, &stmt, nullptr);
+    sqlite3_bind_int(stmt, 1, amount);
+    sqlite3_bind_int(stmt, 2, amount);
+    sqlite3_bind_int(stmt, 3, [user[@"id"] intValue]);
+    sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+}
+
+static void HAUnlockNamedAchievement(NSString *name) {
+    NSDictionary *user = HALoadUser();
+    if (user.count == 0 || name.length == 0) {
+        return;
+    }
+    sqlite3_stmt *find = nullptr;
+    sqlite3_prepare_v2(gDB, "SELECT id, COALESCE(xp_reward,10) FROM achievements WHERE name=?", -1, &find, nullptr);
+    sqlite3_bind_text(find, 1, name.UTF8String, -1, SQLITE_TRANSIENT);
+    int achievementId = 0;
+    int reward = 10;
+    if (sqlite3_step(find) == SQLITE_ROW) {
+        achievementId = sqlite3_column_int(find, 0);
+        reward = sqlite3_column_int(find, 1);
+    }
+    sqlite3_finalize(find);
+    if (achievementId == 0) {
+        return;
+    }
+    sqlite3_stmt *exists = nullptr;
+    sqlite3_prepare_v2(gDB, "SELECT 1 FROM user_achievements WHERE user_id=? AND achievement_id=? LIMIT 1", -1, &exists, nullptr);
+    sqlite3_bind_int(exists, 1, [user[@"id"] intValue]);
+    sqlite3_bind_int(exists, 2, achievementId);
+    BOOL unlocked = sqlite3_step(exists) == SQLITE_ROW;
+    sqlite3_finalize(exists);
+    if (unlocked) {
+        return;
+    }
+    sqlite3_stmt *ins = nullptr;
+    sqlite3_prepare_v2(gDB, "INSERT INTO user_achievements(user_id, achievement_id, unlocked_at) VALUES(?,?,?)", -1, &ins, nullptr);
+    sqlite3_bind_int(ins, 1, [user[@"id"] intValue]);
+    sqlite3_bind_int(ins, 2, achievementId);
+    sqlite3_bind_text(ins, 3, HANowString().UTF8String, -1, SQLITE_TRANSIENT);
+    sqlite3_step(ins);
+    sqlite3_finalize(ins);
+    HAAddXP(reward);
+}
+
+void HAEnsureDefaultAchievements(void) {
+    NSArray *rows = @[
+        @[ @"first_entry", @"Первый шаг", @"Добавьте первый приём пищи в дневник", @"fork", @10 ],
+        @[ @"week_streak", @"Неделя совместно", @"Ведите дневник 7 дней подряд", @"flame", @50 ],
+        @[ @"water_master", @"Водный баланс", @"Выпейте 8 стаканов воды за день", @"drop", @20 ],
+        @[ @"calorie_goal", @"В цель", @"Достигните дневной нормы калорий с точностью ±10%", @"target", @30 ],
+        @[ @"balanced_diet", @"Сбалансированное питание", @"Три дня подряд держите калории около нормы", @"scale", @40 ],
+        @[ @"meal_planner", @"Планировщик", @"Составьте и сохраните план питания хотя бы на 7 приёмов", @"calendar", @35 ],
+        @[ @"healthy_choice", @"Здоровый выбор", @"Добавьте в дневник 10 овощей, фруктов или рыбы", @"leaf", @25 ],
+        @[ @"early_bird", @"Ранняя пташка", @"Добавьте завтрак до 8:00", @"sunrise", @15 ],
+        @[ @"level_5", @"Новичок", @"Достигните 5 уровня. Опыт дают записи еды и открытые достижения", @"star", @50 ],
+        @[ @"level_10", @"Любитель", @"Достигните 10 уровня", @"star.fill", @80 ],
+    ];
+    for (NSArray *row in rows) {
+        sqlite3_stmt *stmt = nullptr;
+        sqlite3_prepare_v2(gDB,
+                           "INSERT OR IGNORE INTO achievements(name, title, description, icon, xp_reward, category) VALUES(?,?,?,?,?,'nutrition')",
+                           -1, &stmt, nullptr);
+        sqlite3_bind_text(stmt, 1, [row[0] UTF8String], -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, [row[1] UTF8String], -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, [row[2] UTF8String], -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 4, [row[3] UTF8String], -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 5, [row[4] intValue]);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+}
+
+static NSInteger HAMealStreakDays(void) {
+    sqlite3_stmt *stmt = nullptr;
+    sqlite3_prepare_v2(gDB, "SELECT DISTINCT date(meal_date) FROM meals ORDER BY date(meal_date) DESC", -1, &stmt, nullptr);
+    NSMutableArray *days = [NSMutableArray array];
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        [days addObject:HAText(stmt, 0)];
+    }
+    sqlite3_finalize(stmt);
+    if (days.count == 0) {
+        return 0;
+    }
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    fmt.dateFormat = @"yyyy-MM-dd";
+    NSDate *cursor = [fmt dateFromString:days.firstObject];
+    NSInteger streak = 0;
+    for (NSString *day in days) {
+        if ([[fmt stringFromDate:cursor] isEqualToString:day]) {
+            streak += 1;
+            cursor = [cursor dateByAddingTimeInterval:-24 * 60 * 60];
+        } else {
+            break;
+        }
+    }
+    return streak;
+}
+
+static NSInteger HABalancedDays(void) {
+    NSDictionary *user = HALoadUser();
+    double target = [user[@"target_calories"] doubleValue];
+    if (target <= 0) {
+        return 0;
+    }
+    NSInteger good = 0;
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    fmt.dateFormat = @"yyyy-MM-dd";
+    for (int i = 0; i < 3; ++i) {
+        NSString *day = [fmt stringFromDate:[NSDate dateWithTimeIntervalSinceNow:-i * 24 * 60 * 60]];
+        double calories = 0;
+        for (NSDictionary *meal in HAMealsOnDay(day)) {
+            calories += [meal[@"calories"] doubleValue];
+        }
+        if (calories > 0 && fabs(calories - target) <= target * 0.15) {
+            good += 1;
+        } else {
+            break;
+        }
+    }
+    return good;
+}
+
+void HARefreshAchievements(void) {
+    if (!HAHasUser() || !gDB) {
+        return;
+    }
+    HAEnsureDefaultAchievements();
+    if (HACountSQL("SELECT COUNT(*) FROM meals") >= 1) {
+        HAUnlockNamedAchievement(@"first_entry");
+    }
+    if (HASyncWater() >= 8) {
+        HAUnlockNamedAchievement(@"water_master");
+    }
+    if (HAMealStreakDays() >= 7) {
+        HAUnlockNamedAchievement(@"week_streak");
+    }
+    NSDictionary *user = HALoadUser();
+    double target = [user[@"target_calories"] doubleValue];
+    double eaten = 0;
+    for (NSDictionary *meal in HAMealsOnDay(HATodayString())) {
+        eaten += [meal[@"calories"] doubleValue];
+    }
+    if (target > 0 && eaten > 0 && fabs(eaten - target) <= target * 0.10) {
+        HAUnlockNamedAchievement(@"calorie_goal");
+    }
+    if (HABalancedDays() >= 3) {
+        HAUnlockNamedAchievement(@"balanced_diet");
+    }
+    if (HACountSQL("SELECT COUNT(*) FROM weekly_plans") >= 7) {
+        HAUnlockNamedAchievement(@"meal_planner");
+    }
+    if (HACountSQL("SELECT COUNT(*) FROM meals m JOIN products p ON p.id=m.product_id "
+                   "WHERE p.category IN ('vegetables','fruits','fish')") >= 10) {
+        HAUnlockNamedAchievement(@"healthy_choice");
+    }
+    if (HACountSQL("SELECT COUNT(*) FROM meals WHERE meal_type='breakfast' AND CAST(strftime('%H', meal_time) AS INTEGER) < 8") >= 1) {
+        HAUnlockNamedAchievement(@"early_bird");
+    }
+    int level = [HALoadUser()[@"level"] intValue];
+    if (level >= 5) {
+        HAUnlockNamedAchievement(@"level_5");
+    }
+    if (level >= 10) {
+        HAUnlockNamedAchievement(@"level_10");
+    }
+}
+
+static NSString *HAAchievementProgress(NSString *name, BOOL unlocked) {
+    if (unlocked) {
+        return @"Открыто";
+    }
+    if ([name isEqualToString:@"first_entry"]) {
+        return HACountSQL("SELECT COUNT(*) FROM meals") > 0 ? @"Условие выполнено" : @"Пока нет записей в дневнике";
+    }
+    if ([name isEqualToString:@"water_master"]) {
+        return [NSString stringWithFormat:@"Сегодня %d из 8 стаканов", HASyncWater()];
+    }
+    if ([name isEqualToString:@"week_streak"]) {
+        return [NSString stringWithFormat:@"Сейчас %ld из 7 дней подряд", (long)HAMealStreakDays()];
+    }
+    if ([name isEqualToString:@"calorie_goal"]) {
+        double eaten = 0;
+        for (NSDictionary *meal in HAMealsOnDay(HATodayString())) {
+            eaten += [meal[@"calories"] doubleValue];
+        }
+        return [NSString stringWithFormat:@"Сегодня %.0f ккал при норме %.0f", eaten, [HALoadUser()[@"target_calories"] doubleValue]];
+    }
+    if ([name isEqualToString:@"balanced_diet"]) {
+        return [NSString stringWithFormat:@"Подходящих дней подряд: %ld из 3", (long)HABalancedDays()];
+    }
+    if ([name isEqualToString:@"meal_planner"]) {
+        return [NSString stringWithFormat:@"В плане %d приёмов, нужно 7", HACountSQL("SELECT COUNT(*) FROM weekly_plans")];
+    }
+    if ([name isEqualToString:@"healthy_choice"]) {
+        int count = HACountSQL("SELECT COUNT(*) FROM meals m JOIN products p ON p.id=m.product_id "
+                               "WHERE p.category IN ('vegetables','fruits','fish')");
+        return [NSString stringWithFormat:@"Полезных записей: %d из 10", count];
+    }
+    if ([name isEqualToString:@"early_bird"]) {
+        return @"Добавьте завтрак в дневник до 8:00";
+    }
+    if ([name isEqualToString:@"level_5"]) {
+        return [NSString stringWithFormat:@"Сейчас уровень %d, опыт %d", [HALoadUser()[@"level"] intValue], [HALoadUser()[@"xp"] intValue]];
+    }
+    if ([name isEqualToString:@"level_10"]) {
+        return [NSString stringWithFormat:@"Сейчас уровень %d, опыт %d", [HALoadUser()[@"level"] intValue], [HALoadUser()[@"xp"] intValue]];
+    }
+    return @"Ещё не открыто";
+}
+
 NSArray<NSDictionary *> *HAAchievements(void) {
+    HARefreshAchievements();
     sqlite3_stmt *stmt = nullptr;
     sqlite3_prepare_v2(gDB,
-                       "SELECT a.id, a.title, a.description, "
+                       "SELECT a.id, a.name, a.title, a.description, "
                        "EXISTS(SELECT 1 FROM user_achievements ua WHERE ua.achievement_id=a.id) "
                        "FROM achievements a ORDER BY a.id",
                        -1, &stmt, nullptr);
     NSMutableArray *rows = [NSMutableArray array];
     while (sqlite3_step(stmt) == SQLITE_ROW) {
+        BOOL unlocked = sqlite3_column_int(stmt, 4) != 0;
+        NSString *name = HAText(stmt, 1);
         [rows addObject:@{
             @"id" : @(sqlite3_column_int(stmt, 0)),
-            @"title" : HAText(stmt, 1),
-            @"details" : HAText(stmt, 2),
-            @"unlocked" : @(sqlite3_column_int(stmt, 3) != 0),
+            @"name" : name,
+            @"title" : HAText(stmt, 2),
+            @"details" : HAText(stmt, 3),
+            @"unlocked" : @(unlocked),
+            @"progress" : HAAchievementProgress(name, unlocked),
         }];
     }
     sqlite3_finalize(stmt);
     return rows;
+}
+
+void HACatalogUpsertProduct(NSString *name, NSString *category, double calories, double protein, double fat, double carbs) {
+    sqlite3_stmt *stmt = nullptr;
+    sqlite3_prepare_v2(gDB,
+                       "INSERT OR IGNORE INTO products(name, category, calories, protein, fat, carbs) VALUES(?,?,?,?,?,?)",
+                       -1, &stmt, nullptr);
+    sqlite3_bind_text(stmt, 1, name.UTF8String, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, category.UTF8String, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_double(stmt, 3, calories);
+    sqlite3_bind_double(stmt, 4, protein);
+    sqlite3_bind_double(stmt, 5, fat);
+    sqlite3_bind_double(stmt, 6, carbs);
+    sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+}
+
+void HACatalogUpsertRecipe(NSDictionary *recipe) {
+    sqlite3_stmt *find = nullptr;
+    sqlite3_prepare_v2(gDB, "SELECT id FROM recipes WHERE name=? LIMIT 1", -1, &find, nullptr);
+    sqlite3_bind_text(find, 1, [recipe[@"name"] UTF8String] ?: "", -1, SQLITE_TRANSIENT);
+    int recipeId = 0;
+    if (sqlite3_step(find) == SQLITE_ROW) {
+        recipeId = sqlite3_column_int(find, 0);
+    }
+    sqlite3_finalize(find);
+    sqlite3_stmt *stmt = nullptr;
+    if (recipeId > 0) {
+        sqlite3_prepare_v2(gDB,
+                           "UPDATE recipes SET description=?, category=?, prep_time=?, calories=?, protein=?, fat=?, carbs=?,"
+                           "ingredients=?, instructions=?, suitable_diets=? WHERE id=?",
+                           -1, &stmt, nullptr);
+    } else {
+        sqlite3_prepare_v2(gDB,
+                           "INSERT INTO recipes(name, description, category, prep_time, servings, calories, protein, fat, carbs,"
+                           "ingredients, instructions, suitable_diets) VALUES(?,?,?,?,1,?,?,?,?,?,?,?)",
+                           -1, &stmt, nullptr);
+        sqlite3_bind_text(stmt, 1, [recipe[@"name"] UTF8String] ?: "Рецепт", -1, SQLITE_TRANSIENT);
+    }
+    int offset = recipeId > 0 ? 0 : 1;
+    sqlite3_bind_text(stmt, 1 + offset, [recipe[@"details"] UTF8String] ?: "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2 + offset, [recipe[@"category"] UTF8String] ?: "lunch", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 3 + offset, [recipe[@"prep_time"] intValue]);
+    sqlite3_bind_double(stmt, 4 + offset, [recipe[@"calories"] doubleValue]);
+    sqlite3_bind_double(stmt, 5 + offset, [recipe[@"protein"] doubleValue]);
+    sqlite3_bind_double(stmt, 6 + offset, [recipe[@"fat"] doubleValue]);
+    sqlite3_bind_double(stmt, 7 + offset, [recipe[@"carbs"] doubleValue]);
+    sqlite3_bind_text(stmt, 8 + offset, [recipe[@"ingredients"] UTF8String] ?: "[]", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 9 + offset, [recipe[@"instructions"] UTF8String] ?: "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 10 + offset, [recipe[@"suitable_diets"] UTF8String] ?: "[]", -1, SQLITE_TRANSIENT);
+    if (recipeId > 0) {
+        sqlite3_bind_int(stmt, 11, recipeId);
+    }
+    sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+}
+
+void HASetDietType(NSString *dietType) {
+    NSDictionary *user = HALoadUser();
+    if (user.count == 0) {
+        return;
+    }
+    sqlite3_stmt *stmt = nullptr;
+    sqlite3_prepare_v2(gDB, "UPDATE users SET diet_type=? WHERE id=?", -1, &stmt, nullptr);
+    sqlite3_bind_text(stmt, 1, dietType.UTF8String ?: "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 2, [user[@"id"] intValue]);
+    sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
 }
 
 NSArray<NSDictionary *> *HAWeekStats(void) {
@@ -506,6 +898,10 @@ NSArray<NSDictionary *> *HAChatHistory(void) {
     }
     sqlite3_finalize(stmt);
     return rows;
+}
+
+void HAClearChat(void) {
+    HAExec("DELETE FROM chat_messages");
 }
 
 void HAAppendChat(NSString *role, NSString *content) {
@@ -629,6 +1025,7 @@ BOOL HAReplaceWeekPlan(NSString *weekStart, NSArray<NSDictionary *> *items, NSEr
         sqlite3_step(stmt);
         sqlite3_finalize(stmt);
     }
+    HARefreshAchievements();
     return YES;
 }
 

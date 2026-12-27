@@ -4,6 +4,8 @@
 
 BOOL HAOpenDatabase(NSString *path, NSError **error);
 void HACloseDatabase(void);
+BOOL HADatabaseIntegrityOK(NSString *path, NSError **error);
+BOOL HADatabaseTablesPresent(void);
 BOOL HAHasUser(void);
 NSDictionary *HALoadUser(void);
 BOOL HASaveUser(NSDictionary *user, NSError **error);
@@ -26,8 +28,14 @@ BOOL HASaveGeneratedRecipe(NSDictionary *recipe, NSError **error);
 BOOL HAAddMeal(NSDictionary *meal, NSString *day, NSError **error);
 BOOL HADeleteMeal(int mealId);
 NSArray<NSDictionary *> *HAAchievements(void);
+void HAEnsureDefaultAchievements(void);
+void HARefreshAchievements(void);
+void HACatalogUpsertProduct(NSString *name, NSString *category, double calories, double protein, double fat, double carbs);
+void HACatalogUpsertRecipe(NSDictionary *recipe);
+void HASetDietType(NSString *dietType);
 NSArray<NSDictionary *> *HAWeekStats(void);
 NSArray<NSDictionary *> *HAChatHistory(void);
 void HAAppendChat(NSString *role, NSString *content);
+void HAClearChat(void);
 NSArray<NSDictionary *> *HAPhotoCorrections(void);
 BOOL HASavePhotoCorrection(NSDictionary *row, NSError **error);

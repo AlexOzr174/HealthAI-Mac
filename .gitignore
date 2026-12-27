@@ -1,5 +1,7 @@
 macos/build/
-HealthAI.app/
+/HealthAI.app/
+!/release/
+!/release/HealthAI.app/
 models/
 runtime/
 database/*.db

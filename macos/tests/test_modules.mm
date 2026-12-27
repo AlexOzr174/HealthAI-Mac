@@ -1,3 +1,4 @@
+#import "HACatalog.hpp"
 #import "HADatabase.hpp"
 #import "HAModules.hpp"
 #import "HAPaths.hpp"
@@ -47,6 +48,25 @@ int main(void) {
         HASaveSpecialDiets(@{@"pevzner" : @"pevzner_5", @"keto" : @YES, @"paleo" : @NO, @"if" : @NO});
         if (![HALoadSpecialDiets()[@"pevzner"] isEqualToString:@"pevzner_5"]) {
             return fail("save diets");
+        }
+        if (![HALoadUser()[@"diet_type"] isEqualToString:@"pevzner_5"]) {
+            return fail("diet type");
+        }
+        if (HAProducts(@"").count < 40) {
+            return fail("catalog products");
+        }
+        if (HARecipes(@"").count < 30) {
+            return fail("catalog recipes");
+        }
+        NSDictionary *sample = HARecipes(@"Треска").firstObject;
+        if ([sample[@"instructions"] length] < 40 || [sample[@"ingredients"] length] < 10) {
+            return fail("recipe details");
+        }
+        if (HARecipesMatchingDiet(@{@"pevzner" : @"pevzner_1"}).count == 0) {
+            return fail("diet recipes");
+        }
+        if (HAAchievements().count < 10) {
+            return fail("achievements");
         }
 
         NSArray *recipes = HARecommendRecipes();

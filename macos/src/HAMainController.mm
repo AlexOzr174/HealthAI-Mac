@@ -1,5 +1,6 @@
 #import "HAMainController.hpp"
 
+#import "HABootstrap.hpp"
 #import "HACalculator.hpp"
 #import "HADatabase.hpp"
 #import "HAPaths.hpp"
@@ -7,38 +8,28 @@
 #import "HAVision.hpp"
 #import "HAModels.hpp"
 #import "HAModules.hpp"
-
-static NSTextField *HALabel(NSString *text, CGFloat size, NSFontWeight weight) {
-    NSTextField *label = [NSTextField labelWithString:text ?: @""];
-    label.font = [NSFont systemFontOfSize:size weight:weight];
-    label.lineBreakMode = NSLineBreakByWordWrapping;
-    label.maximumNumberOfLines = 0;
-    return label;
-}
-
-static NSButton *HAButton(NSString *title, id target, SEL action) {
-    NSButton *button = [NSButton buttonWithTitle:title target:target action:action];
-    button.bezelStyle = NSBezelStyleRounded;
-    return button;
-}
-
-static NSView *HACard(void) {
-    NSBox *box = [[NSBox alloc] init];
-    box.boxType = NSBoxCustom;
-    box.titlePosition = NSNoTitle;
-    box.cornerRadius = 10;
-    box.borderWidth = 1;
-    box.borderColor = NSColor.separatorColor;
-    box.fillColor = NSColor.controlBackgroundColor;
-    box.contentViewMargins = NSMakeSize(14, 12);
-    return box;
-}
+#import "HACatalog.hpp"
+#import "HATheme.hpp"
 
 static NSString *HAMealTitle(NSString *type) {
     if ([type isEqualToString:@"breakfast"]) return @"Завтрак";
     if ([type isEqualToString:@"lunch"]) return @"Обед";
     if ([type isEqualToString:@"dinner"]) return @"Ужин";
     return @"Перекус";
+}
+
+static NSString *HAMealSymbol(NSString *type) {
+    if ([type isEqualToString:@"breakfast"]) return @"sunrise.fill";
+    if ([type isEqualToString:@"lunch"]) return @"sun.max.fill";
+    if ([type isEqualToString:@"dinner"]) return @"moon.fill";
+    return @"leaf.fill";
+}
+
+static NSColor *HAMealTint(NSString *type) {
+    if ([type isEqualToString:@"breakfast"]) return NSColor.systemOrangeColor;
+    if ([type isEqualToString:@"lunch"]) return NSColor.systemYellowColor;
+    if ([type isEqualToString:@"dinner"]) return NSColor.systemIndigoColor;
+    return NSColor.systemGreenColor;
 }
 
 static NSString *HAGoalTitle(NSString *goal) {
@@ -48,45 +39,87 @@ static NSString *HAGoalTitle(NSString *goal) {
     return @"Поддержание веса";
 }
 
+static NSView *HAInsetCard(NSView *inner) {
+    NSView *card = HACardView();
+    inner.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:inner];
+    [NSLayoutConstraint activateConstraints:@[
+        [inner.topAnchor constraintEqualToAnchor:card.topAnchor constant:12],
+        [inner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14],
+        [inner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
+        [inner.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12],
+    ]];
+    return card;
+}
+
 @interface HABarChartView : NSView
 @property(nonatomic, copy) NSArray<NSDictionary *> *rows;
 @property(nonatomic) double target;
 @end
 
 @implementation HABarChartView
+- (BOOL)isFlipped {
+    return YES;
+}
 - (void)drawRect:(NSRect)dirtyRect {
-    [super drawRect:dirtyRect];
-    [[NSColor.controlBackgroundColor colorWithAlphaComponent:0.2] setFill];
-    NSRectFill(self.bounds);
+    (void)dirtyRect;
+    [HASoftFillColor() setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:12 yRadius:12] fill];
     if (self.rows.count == 0) {
         return;
     }
+    BOOL empty = YES;
+    for (NSDictionary *row in self.rows) {
+        if ([row[@"calories"] doubleValue] > 0) {
+            empty = NO;
+            break;
+        }
+    }
     CGFloat width = self.bounds.size.width;
-    CGFloat height = self.bounds.size.height - 24;
-    CGFloat barW = MAX(12, (width - 20) / self.rows.count - 8);
+    CGFloat height = self.bounds.size.height - 28;
+    CGFloat barW = MAX(14, (width - 28) / self.rows.count - 10);
     double maxValue = MAX(self.target, 1);
     for (NSDictionary *row in self.rows) {
         maxValue = MAX(maxValue, [row[@"calories"] doubleValue]);
     }
     for (NSUInteger i = 0; i < self.rows.count; ++i) {
         double value = [self.rows[i][@"calories"] doubleValue];
-        CGFloat barH = (CGFloat)(value / maxValue * (height - 8));
-        NSRect bar = NSMakeRect(12 + i * (barW + 8), 18, barW, barH);
-        [(value > self.target && self.target > 0 ? NSColor.systemOrangeColor : NSColor.systemTealColor) setFill];
-        NSRectFill(bar);
+        CGFloat barH = (CGFloat)(value / maxValue * (height - 16));
+        NSRect bar = NSMakeRect(16 + i * (barW + 10), height - barH, barW, barH);
+        NSColor *tint = (value > self.target && self.target > 0) ? NSColor.systemOrangeColor : HAAccentColor();
+        [tint setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:5 yRadius:5] fill];
+        NSString *day = self.rows[i][@"day"] ?: @"";
+        if (day.length >= 10) {
+            day = [day substringFromIndex:5];
+        }
+        NSDictionary *attrs = @{
+            NSFontAttributeName : [NSFont systemFontOfSize:10],
+            NSForegroundColorAttributeName : NSColor.secondaryLabelColor
+        };
+        NSSize size = [day sizeWithAttributes:attrs];
+        [day drawAtPoint:NSMakePoint(NSMidX(bar) - size.width / 2.0, height + 6) withAttributes:attrs];
     }
-    if (self.target > 0) {
-        CGFloat y = 18 + (CGFloat)(self.target / maxValue * (height - 8));
+    if (empty) {
+        NSDictionary *attrs = @{
+            NSFontAttributeName : [NSFont systemFontOfSize:13],
+            NSForegroundColorAttributeName : NSColor.secondaryLabelColor
+        };
+        [@"Пока нет записей за эти дни" drawAtPoint:NSMakePoint(16, 16) withAttributes:attrs];
+    }
+    if (self.target > 0 && !empty) {
+        CGFloat y = height - (CGFloat)(self.target / maxValue * (height - 16));
         [NSColor.systemRedColor setStroke];
         NSBezierPath *line = [NSBezierPath bezierPath];
-        [line moveToPoint:NSMakePoint(8, y)];
-        [line lineToPoint:NSMakePoint(width - 8, y)];
+        line.lineWidth = 1.5;
+        [line moveToPoint:NSMakePoint(10, y)];
+        [line lineToPoint:NSMakePoint(width - 10, y)];
         [line stroke];
     }
 }
 @end
 
-@interface HAMainController () <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate>
+@interface HAMainController () <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSTextFieldDelegate>
 @end
 
 @implementation HAMainController {
@@ -97,8 +130,20 @@ static NSString *HAGoalTitle(NSString *goal) {
     NSDate *_diaryDay;
     NSString *_photoPath;
     NSDictionary *_photoResult;
-    NSTextView *_chatView;
+    NSScrollView *_chatScroll;
+    NSStackView *_chatStack;
     NSTextField *_chatInput;
+    NSButton *_chatSend;
+    NSTextField *_assistantLabel;
+    NSMutableString *_pendingChars;
+    NSMutableString *_visibleAnswer;
+    NSMutableString *_fullAnswer;
+    NSTimer *_typeTimer;
+    NSTimer *_thinkTimer;
+    NSInteger _thinkStep;
+    BOOL _chatBusy;
+    BOOL _streamDone;
+    BOOL _thinkShown;
     NSTextField *_calcAge;
     NSTextField *_calcHeight;
     NSTextField *_calcWeight;
@@ -125,42 +170,59 @@ static NSString *HAGoalTitle(NSString *goal) {
     NSArray<NSDictionary *> *_diaryRows;
     NSTextField *_diaryTitle;
     NSDate *_plannerWeek;
-    NSTextView *_plannerText;
+    NSMutableDictionary<NSString *, NSPopUpButton *> *_plannerPopups;
+    NSTextView *_plannerShopping;
+    BOOL _recipeShowAll;
     NSButton *_ketoBox;
     NSButton *_paleoBox;
     NSButton *_ifBox;
     NSPopUpButton *_pevznerPopup;
+    NSTextField *_dietStatus;
+    NSTextField *_dietAdvice;
     NSButton *_notifyEnabled;
     NSTextField *_notifyBreakfast;
     NSTextField *_notifyLunch;
     NSTextField *_notifyDinner;
+    NSTextField *_notifyWaterMorning;
     NSTextField *_notifyWater;
+    NSTextField *_notifyWaterAfternoon;
+    NSTextField *_notifyWaterEvening;
+    NSTextField *_notifyStatus;
     NSSecureTextField *_apiKeyField;
     NSPopUpButton *_apiService;
     NSTextField *_servicesStatus;
+    NSWindow *_modelWindow;
+    NSProgressIndicator *_modelBar;
+    NSTextField *_modelTitle;
+    NSTextField *_modelBody;
+    BOOL _modelBusy;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     _nav = @[
-        @{@"id" : @"dashboard", @"title" : @"Дашборд", @"symbol" : @"square.grid.2x2"},
-        @{@"id" : @"profile", @"title" : @"Профиль", @"symbol" : @"person"},
-        @{@"id" : @"calculator", @"title" : @"Калькулятор", @"symbol" : @"function"},
-        @{@"id" : @"diary", @"title" : @"Дневник", @"symbol" : @"book"},
-        @{@"id" : @"planner", @"title" : @"Планировщик", @"symbol" : @"calendar"},
-        @{@"id" : @"recipes", @"title" : @"Рецепты", @"symbol" : @"fork.knife"},
-        @{@"id" : @"products", @"title" : @"Продукты", @"symbol" : @"carrot"},
-        @{@"id" : @"photo", @"title" : @"Фото еды", @"symbol" : @"camera"},
-        @{@"id" : @"chat", @"title" : @"AI нутрициолог", @"symbol" : @"bubble.left.and.bubble.right"},
-        @{@"id" : @"analytics", @"title" : @"Аналитика", @"symbol" : @"chart.bar"},
-        @{@"id" : @"achievements", @"title" : @"Достижения", @"symbol" : @"rosette"},
-        @{@"id" : @"notifications", @"title" : @"Уведомления", @"symbol" : @"bell"},
-        @{@"id" : @"diets", @"title" : @"Диеты", @"symbol" : @"cross.case"},
-        @{@"id" : @"services", @"title" : @"Сервисы", @"symbol" : @"gearshape"},
+        @{@"id" : @"dashboard", @"title" : @"Дашборд", @"symbol" : @"square.grid.2x2.fill", @"tint" : HAAccentColor()},
+        @{@"id" : @"profile", @"title" : @"Профиль", @"symbol" : @"person.crop.circle.fill", @"tint" : NSColor.systemIndigoColor},
+        @{@"id" : @"calculator", @"title" : @"Калькулятор", @"symbol" : @"function", @"tint" : NSColor.systemOrangeColor},
+        @{@"id" : @"diary", @"title" : @"Дневник", @"symbol" : @"book.fill", @"tint" : NSColor.systemBlueColor},
+        @{@"id" : @"planner", @"title" : @"Планировщик", @"symbol" : @"calendar", @"tint" : NSColor.systemPurpleColor},
+        @{@"id" : @"recipes", @"title" : @"Рецепты", @"symbol" : @"fork.knife", @"tint" : NSColor.systemRedColor},
+        @{@"id" : @"products", @"title" : @"Продукты", @"symbol" : @"leaf.fill", @"tint" : NSColor.systemGreenColor},
+        @{@"id" : @"photo", @"title" : @"Фото еды", @"symbol" : @"camera.fill", @"tint" : NSColor.systemPinkColor},
+        @{@"id" : @"chat", @"title" : @"AI нутрициолог", @"symbol" : @"bubble.left.and.bubble.right.fill", @"tint" : NSColor.systemTealColor},
+        @{@"id" : @"analytics", @"title" : @"Аналитика", @"symbol" : @"chart.bar.fill", @"tint" : NSColor.systemTealColor},
+        @{@"id" : @"achievements", @"title" : @"Достижения", @"symbol" : @"star.circle.fill", @"tint" : NSColor.systemYellowColor},
+        @{@"id" : @"notifications", @"title" : @"Уведомления", @"symbol" : @"bell.fill", @"tint" : NSColor.systemOrangeColor},
+        @{@"id" : @"diets", @"title" : @"Диеты", @"symbol" : @"cross.case.fill", @"tint" : HAAccentColor()},
+        @{@"id" : @"services", @"title" : @"Сервисы", @"symbol" : @"slider.horizontal.3", @"tint" : NSColor.systemGrayColor},
     ];
     _diaryDay = NSDate.date;
     _plannerWeek = NSDate.date;
     _pageId = @"dashboard";
+    _pendingChars = [NSMutableString string];
+    _visibleAnswer = [NSMutableString string];
+    _fullAnswer = [NSMutableString string];
+    HAClearChat();
     [self buildSplit];
     if (!HAHasUser()) {
         [self showPage:@"onboarding"];
@@ -172,16 +234,20 @@ static NSString *HAGoalTitle(NSString *goal) {
 
 - (void)buildSplit {
     NSViewController *sideVC = [[NSViewController alloc] init];
-    NSVisualEffectView *side = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, 240, 760)];
+    NSVisualEffectView *side = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, 248, 760)];
     side.material = NSVisualEffectMaterialSidebar;
     side.blendingMode = NSVisualEffectBlendingModeBehindWindow;
     sideVC.view = side;
 
-    NSTextField *brand = HALabel(@"HealthAI", 20, NSFontWeightSemibold);
-    NSTextField *subtitle = HALabel(@"Питание и привычки", 12, NSFontWeightRegular);
-    subtitle.textColor = NSColor.secondaryLabelColor;
+    NSImageView *logo = [[NSImageView alloc] init];
+    logo.image = HABadgeIcon(@"heart.fill", HAAccentColor());
+    logo.translatesAutoresizingMaskIntoConstraints = NO;
+    NSTextField *brand = HATextLabel(@"HealthAI", 20, NSFontWeightSemibold);
+    NSTextField *subtitle = HACaption(@"Питание и привычки");
     brand.translatesAutoresizingMaskIntoConstraints = NO;
     subtitle.translatesAutoresizingMaskIntoConstraints = NO;
+    logo.translatesAutoresizingMaskIntoConstraints = NO;
+    [side addSubview:logo];
     [side addSubview:brand];
     [side addSubview:subtitle];
 
@@ -191,11 +257,12 @@ static NSString *HAGoalTitle(NSString *goal) {
     scroll.drawsBackground = NO;
     _sidebar = [[NSTableView alloc] init];
     _sidebar.headerView = nil;
-    _sidebar.rowHeight = 30;
+    _sidebar.rowHeight = 32;
+    _sidebar.intercellSpacing = NSMakeSize(0, 2);
     _sidebar.selectionHighlightStyle = NSTableViewSelectionHighlightStyleSourceList;
     _sidebar.backgroundColor = NSColor.clearColor;
     NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:@"nav"];
-    col.width = 210;
+    col.width = 220;
     [_sidebar addTableColumn:col];
     _sidebar.dataSource = self;
     _sidebar.delegate = self;
@@ -203,14 +270,18 @@ static NSString *HAGoalTitle(NSString *goal) {
     [side addSubview:scroll];
 
     [NSLayoutConstraint activateConstraints:@[
-        [brand.topAnchor constraintEqualToAnchor:side.topAnchor constant:18],
-        [brand.leadingAnchor constraintEqualToAnchor:side.leadingAnchor constant:16],
-        [subtitle.topAnchor constraintEqualToAnchor:brand.bottomAnchor constant:2],
+        [logo.topAnchor constraintEqualToAnchor:side.topAnchor constant:20],
+        [logo.leadingAnchor constraintEqualToAnchor:side.leadingAnchor constant:16],
+        [logo.widthAnchor constraintEqualToConstant:28],
+        [logo.heightAnchor constraintEqualToConstant:28],
+        [brand.centerYAnchor constraintEqualToAnchor:logo.centerYAnchor constant:-7],
+        [brand.leadingAnchor constraintEqualToAnchor:logo.trailingAnchor constant:10],
+        [subtitle.topAnchor constraintEqualToAnchor:brand.bottomAnchor constant:1],
         [subtitle.leadingAnchor constraintEqualToAnchor:brand.leadingAnchor],
-        [scroll.topAnchor constraintEqualToAnchor:subtitle.bottomAnchor constant:14],
-        [scroll.leadingAnchor constraintEqualToAnchor:side.leadingAnchor],
-        [scroll.trailingAnchor constraintEqualToAnchor:side.trailingAnchor],
-        [scroll.bottomAnchor constraintEqualToAnchor:side.bottomAnchor],
+        [scroll.topAnchor constraintEqualToAnchor:logo.bottomAnchor constant:18],
+        [scroll.leadingAnchor constraintEqualToAnchor:side.leadingAnchor constant:8],
+        [scroll.trailingAnchor constraintEqualToAnchor:side.trailingAnchor constant:-8],
+        [scroll.bottomAnchor constraintEqualToAnchor:side.bottomAnchor constant:-10],
     ]];
 
     NSViewController *contentVC = [[NSViewController alloc] init];
@@ -218,11 +289,15 @@ static NSString *HAGoalTitle(NSString *goal) {
     contentVC.view = _contentHost;
 
     NSSplitViewItem *sideItem = [NSSplitViewItem sidebarWithViewController:sideVC];
-    sideItem.minimumThickness = 220;
-    sideItem.maximumThickness = 280;
+    sideItem.minimumThickness = 230;
+    sideItem.maximumThickness = 260;
+    sideItem.holdingPriority = NSLayoutPriorityDefaultHigh;
     NSSplitViewItem *contentItem = [NSSplitViewItem splitViewItemWithViewController:contentVC];
+    contentItem.minimumThickness = 720;
+    contentItem.holdingPriority = NSLayoutPriorityDefaultLow;
     [self addSplitViewItem:sideItem];
     [self addSplitViewItem:contentItem];
+    self.splitView.autosaveName = nil;
     [_sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
 }
 
@@ -236,12 +311,15 @@ static NSString *HAGoalTitle(NSString *goal) {
 
 - (NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(NSTableColumn *)tableColumn row:(NSInteger)row {
     (void)tableColumn;
-    NSTableCellView *cell = [tableView makeViewWithIdentifier:@"cell" owner:self];
+    NSString *ident = tableView == _sidebar ? @"nav" : (tableView == _diaryTable ? @"meal" : @"row");
+    NSTableCellView *cell = [tableView makeViewWithIdentifier:ident owner:self];
     if (!cell) {
         cell = [[NSTableCellView alloc] init];
-        cell.identifier = @"cell";
-        NSTextField *text = HALabel(@"", 13, NSFontWeightRegular);
+        cell.identifier = ident;
+        NSTextField *text = HATextLabel(@"", 13, NSFontWeightRegular);
         text.translatesAutoresizingMaskIntoConstraints = NO;
+        text.maximumNumberOfLines = 1;
+        text.lineBreakMode = NSLineBreakByTruncatingTail;
         cell.textField = text;
         [cell addSubview:text];
         NSImageView *image = [[NSImageView alloc] init];
@@ -249,30 +327,31 @@ static NSString *HAGoalTitle(NSString *goal) {
         cell.imageView = image;
         [cell addSubview:image];
         [NSLayoutConstraint activateConstraints:@[
-            [image.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:6],
+            [image.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:8],
             [image.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
-            [image.widthAnchor constraintEqualToConstant:16],
-            [image.heightAnchor constraintEqualToConstant:16],
-            [text.leadingAnchor constraintEqualToAnchor:image.trailingAnchor constant:8],
-            [text.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:-6],
+            [image.widthAnchor constraintEqualToConstant:22],
+            [image.heightAnchor constraintEqualToConstant:22],
+            [text.leadingAnchor constraintEqualToAnchor:image.trailingAnchor constant:10],
+            [text.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:-8],
             [text.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
         ]];
     }
     if (tableView == _sidebar) {
         NSDictionary *item = _nav[(NSUInteger)row];
         cell.textField.stringValue = item[@"title"];
-        cell.imageView.image = [NSImage imageWithSystemSymbolName:item[@"symbol"] accessibilityDescription:item[@"title"]];
+        cell.textField.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+        cell.imageView.image = HABadgeIcon(item[@"symbol"], item[@"tint"]);
     } else if (tableView == _productTable) {
         NSDictionary *item = _productRows[(NSUInteger)row];
-        cell.imageView.image = nil;
-        cell.textField.stringValue = [NSString stringWithFormat:@"%@  ·  %.0f ккал / 100 г", item[@"name"], [item[@"calories"] doubleValue]];
+        cell.imageView.image = HABadgeIcon(@"leaf.fill", NSColor.systemGreenColor);
+        cell.textField.stringValue = [NSString stringWithFormat:@"%@    %.0f ккал / 100 г", item[@"name"], [item[@"calories"] doubleValue]];
     } else if (tableView == _recipeTable) {
         NSDictionary *item = _recipeRows[(NSUInteger)row];
-        cell.imageView.image = nil;
-        cell.textField.stringValue = [NSString stringWithFormat:@"%@  ·  %.0f ккал", item[@"name"], [item[@"calories"] doubleValue]];
+        cell.imageView.image = HABadgeIcon(@"fork.knife", NSColor.systemRedColor);
+        cell.textField.stringValue = item[@"name"] ?: @"";
     } else if (tableView == _diaryTable) {
         NSDictionary *item = _diaryRows[(NSUInteger)row];
-        cell.imageView.image = nil;
+        cell.imageView.image = HABadgeIcon(HAMealSymbol(item[@"meal_type"]), HAMealTint(item[@"meal_type"]));
         cell.textField.stringValue = [NSString stringWithFormat:@"%@  ·  %@  ·  %.0f г  ·  %.0f ккал",
                                       HAMealTitle(item[@"meal_type"]), item[@"name"],
                                       [item[@"amount"] doubleValue], [item[@"calories"] doubleValue]];
@@ -286,11 +365,7 @@ static NSString *HAGoalTitle(NSString *goal) {
         [self showPage:_nav[(NSUInteger)table.selectedRow][@"id"]];
     } else if (table == _recipeTable && table.selectedRow >= 0) {
         NSDictionary *recipe = _recipeRows[(NSUInteger)table.selectedRow];
-        _recipeDetails.string = [NSString stringWithFormat:@"%@\n\n%@\n\n%@\n\n%.0f ккал · Б %.1f · Ж %.1f · У %.1f · %d мин",
-                                 recipe[@"name"], recipe[@"details"], recipe[@"instructions"],
-                                 [recipe[@"calories"] doubleValue], [recipe[@"protein"] doubleValue],
-                                 [recipe[@"fat"] doubleValue], [recipe[@"carbs"] doubleValue],
-                                 [recipe[@"prep_time"] intValue]];
+        _recipeDetails.string = HARecipeCardText(recipe);
     }
 }
 
@@ -303,10 +378,10 @@ static NSString *HAGoalTitle(NSString *goal) {
     page.translatesAutoresizingMaskIntoConstraints = NO;
     [_contentHost addSubview:page];
     [NSLayoutConstraint activateConstraints:@[
-        [page.topAnchor constraintEqualToAnchor:_contentHost.topAnchor constant:20],
-        [page.leadingAnchor constraintEqualToAnchor:_contentHost.leadingAnchor constant:22],
-        [page.trailingAnchor constraintEqualToAnchor:_contentHost.trailingAnchor constant:-22],
-        [page.bottomAnchor constraintEqualToAnchor:_contentHost.bottomAnchor constant:-20],
+        [page.topAnchor constraintEqualToAnchor:_contentHost.topAnchor constant:24],
+        [page.leadingAnchor constraintEqualToAnchor:_contentHost.leadingAnchor constant:28],
+        [page.trailingAnchor constraintEqualToAnchor:_contentHost.trailingAnchor constant:-28],
+        [page.bottomAnchor constraintEqualToAnchor:_contentHost.bottomAnchor constant:-22],
     ]];
 }
 
@@ -333,7 +408,7 @@ static NSString *HAGoalTitle(NSString *goal) {
     scroll.hasVerticalScroller = YES;
     scroll.drawsBackground = NO;
     inner.translatesAutoresizingMaskIntoConstraints = NO;
-    NSView *doc = [[NSView alloc] init];
+    HAFlippedView *doc = [[HAFlippedView alloc] init];
     doc.translatesAutoresizingMaskIntoConstraints = NO;
     [doc addSubview:inner];
     scroll.documentView = doc;
@@ -348,11 +423,25 @@ static NSString *HAGoalTitle(NSString *goal) {
 }
 
 - (NSStackView *)column:(NSArray<NSView *> *)views {
-    NSStackView *stack = [NSStackView stackViewWithViews:views];
-    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
-    stack.alignment = NSLayoutAttributeLeading;
-    stack.spacing = 12;
-    return stack;
+    return HAColumnStack(views);
+}
+
+- (NSScrollView *)listScroll:(NSTableView *)table height:(CGFloat)height {
+    NSScrollView *scroll = [[NSScrollView alloc] init];
+    scroll.documentView = table;
+    scroll.hasVerticalScroller = YES;
+    scroll.borderType = NSBezelBorder;
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroll.heightAnchor constraintGreaterThanOrEqualToConstant:height].active = YES;
+    return scroll;
+}
+
+- (void)styleField:(NSView *)field width:(CGFloat)width {
+    field.translatesAutoresizingMaskIntoConstraints = NO;
+    if ([field isKindOfClass:NSControl.class]) {
+        [(NSControl *)field setFont:[NSFont systemFontOfSize:13]];
+    }
+    [field.widthAnchor constraintEqualToConstant:width].active = YES;
 }
 
 - (NSView *)dashboardPage {
@@ -373,35 +462,48 @@ static NSString *HAGoalTitle(NSString *goal) {
     } catch (...) {
     }
     const int water = HASyncWater();
-    NSView *card = HACard();
-    NSTextField *stats = HALabel([NSString stringWithFormat:
-                                  @"Цель: %.0f ккал\nСъедено сегодня: %.0f ккал\nОсталось: %.0f ккал\nБЖУ: %.1f / %.1f / %.1f г\nНорма БЖУ: %.1f / %.1f / %.1f г",
-                                  target, eaten, MAX(0, target - eaten), protein, fat, carbs,
-                                  goal.protein, goal.fat, goal.carbs],
-                                 14, NSFontWeightRegular);
-    stats.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:stats];
-    [NSLayoutConstraint activateConstraints:@[
-        [stats.topAnchor constraintEqualToAnchor:card.topAnchor constant:8],
-        [stats.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:8],
-        [stats.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-8],
-        [stats.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-8],
+    NSStackView *metrics = [NSStackView stackViewWithViews:@[
+        HAMetricCard(@"Цель", [NSString stringWithFormat:@"%.0f", target], @"ккал в день", HAAccentColor()),
+        HAMetricCard(@"Съедено", [NSString stringWithFormat:@"%.0f", eaten], @"ккал сегодня", NSColor.systemBlueColor),
+        HAMetricCard(@"Осталось", [NSString stringWithFormat:@"%.0f", MAX(0, target - eaten)], @"ккал до нормы", NSColor.systemOrangeColor),
+        HAMetricCard(@"Вода", [NSString stringWithFormat:@"%d / 8", water], @"стаканов", NSColor.systemTealColor),
     ]];
-    NSTextField *waterLabel = HALabel([NSString stringWithFormat:@"Вода сегодня: %d / 8", water], 14, NSFontWeightMedium);
-    NSStackView *stack = [self column:@[
-        HALabel([NSString stringWithFormat:@"Здравствуйте, %@", name], 26, NSFontWeightSemibold),
-        HALabel(@"Сводка дня по вашей норме и дневнику.", 13, NSFontWeightRegular),
-        card,
-        waterLabel,
-        HAButton(@"+ стакан", self, @selector(addWater:)),
-        HAButton(@"Открыть дневник", self, @selector(openDiary:)),
+    metrics.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    metrics.distribution = NSStackViewDistributionFillEqually;
+    metrics.spacing = 12;
+
+    NSStackView *macros = [NSStackView stackViewWithViews:@[
+        HAProgressRow(@"Белки", protein, goal.protein, NSColor.systemRedColor),
+        HAProgressRow(@"Жиры", fat, goal.fat, NSColor.systemOrangeColor),
+        HAProgressRow(@"Углеводы", carbs, goal.carbs, NSColor.systemBlueColor),
     ]];
-    return [self wrap:stack];
+    macros.orientation = NSUserInterfaceLayoutOrientationVertical;
+    macros.spacing = 12;
+    macros.alignment = NSLayoutAttributeLeading;
+    for (NSView *row in macros.arrangedSubviews) {
+        HAPinWidth(row, macros);
+    }
+
+    NSStackView *actions = [NSStackView stackViewWithViews:@[
+        HAPrimaryButton(@"+ стакан воды", self, @selector(addWater:)),
+        HASecondaryButton(@"Открыть дневник", self, @selector(openDiary:)),
+    ]];
+    actions.spacing = 10;
+
+    return [self wrap:[self column:@[
+        HAPageHeader([NSString stringWithFormat:@"Здравствуйте, %@", name],
+                     @"Сводка дня по вашей норме, дневнику и воде.",
+                     @"square.grid.2x2.fill", HAAccentColor()),
+        metrics,
+        HAInsetCard(macros),
+        actions,
+    ]]];
 }
 
 - (void)addWater:(id)sender {
     (void)sender;
     HASetWater(HASyncWater() + 1);
+    HARefreshAchievements();
     [self showPage:@"dashboard"];
 }
 
@@ -419,6 +521,7 @@ static NSString *HAGoalTitle(NSString *goal) {
             [popup selectItem:popup.lastItem];
         }
     }
+    [self styleField:popup width:260];
     return popup;
 }
 
@@ -441,27 +544,30 @@ static NSString *HAGoalTitle(NSString *goal) {
         @[ @"lose", @"Похудение" ], @[ @"maintain", @"Поддержание" ],
         @[ @"gain", @"Набор массы" ], @[ @"healthy", @"Здоровое питание" ]
     ] selected:user[@"goal"] ?: @"maintain"];
-    _profileStatus = HALabel(user.count ? [NSString stringWithFormat:@"Норма сейчас: %.0f ккал", [user[@"target_calories"] doubleValue]]
-                                        : @"Заполните профиль, чтобы рассчитать норму.",
-                             13, NSFontWeightRegular);
+    _profileStatus = HACaption(user.count ? [NSString stringWithFormat:@"Норма сейчас: %.0f ккал", [user[@"target_calories"] doubleValue]]
+                                          : @"Заполните профиль, чтобы рассчитать норму.");
     for (NSTextField *field in @[ _profileName, _profileAge, _profileHeight, _profileWeight ]) {
-        field.translatesAutoresizingMaskIntoConstraints = NO;
-        [field.widthAnchor constraintEqualToConstant:260].active = YES;
+        [self styleField:field width:260];
     }
-    return [self wrap:[self column:@[
-        HALabel([_pageId isEqualToString:@"onboarding"] ? @"Добро пожаловать" : @"Профиль", 26, NSFontWeightSemibold),
-        [_pageId isEqualToString:@"onboarding"]
-            ? HALabel(@"Заполните данные, чтобы рассчитать норму калорий и открыть приложение.", 13, NSFontWeightRegular)
-            : HALabel(@"Данные профиля используются для нормы калорий.", 13, NSFontWeightRegular),
-        HALabel(@"Имя", 12, NSFontWeightRegular), _profileName,
-        HALabel(@"Пол", 12, NSFontWeightRegular), _profileGender,
-        HALabel(@"Возраст", 12, NSFontWeightRegular), _profileAge,
-        HALabel(@"Рост, см", 12, NSFontWeightRegular), _profileHeight,
-        HALabel(@"Вес, кг", 12, NSFontWeightRegular), _profileWeight,
-        HALabel(@"Активность", 12, NSFontWeightRegular), _profileActivity,
-        HALabel(@"Цель", 12, NSFontWeightRegular), _profileGoal,
-        HAButton(@"Сохранить профиль", self, @selector(saveProfile:)),
+    NSStackView *form = [self column:@[
+        HAFormRow(@"Имя", _profileName),
+        HAFormRow(@"Пол", _profileGender),
+        HAFormRow(@"Возраст", _profileAge),
+        HAFormRow(@"Рост, см", _profileHeight),
+        HAFormRow(@"Вес, кг", _profileWeight),
+        HAFormRow(@"Активность", _profileActivity),
+        HAFormRow(@"Цель", _profileGoal),
+        HAPrimaryButton(@"Сохранить профиль", self, @selector(saveProfile:)),
         _profileStatus,
+    ]];
+    BOOL onboarding = [_pageId isEqualToString:@"onboarding"];
+    return [self wrap:[self column:@[
+        HAPageHeader(onboarding ? @"Добро пожаловать" : @"Профиль",
+                     onboarding ? @"Заполните данные, чтобы рассчитать норму калорий и открыть приложение."
+                                : @"Данные профиля используются для нормы калорий.",
+                     onboarding ? @"hand.wave.fill" : @"person.crop.circle.fill",
+                     NSColor.systemIndigoColor),
+        HAInsetCard(form),
     ]]];
 }
 
@@ -496,8 +602,7 @@ static NSString *HAGoalTitle(NSString *goal) {
 }
 
 - (NSView *)onboardingPage {
-    NSView *profile = [self profilePage];
-    return profile;
+    return [self profilePage];
 }
 
 - (NSView *)calculatorPage {
@@ -517,16 +622,30 @@ static NSString *HAGoalTitle(NSString *goal) {
         @[ @"lose", @"Похудение" ], @[ @"maintain", @"Поддержание" ],
         @[ @"gain", @"Набор массы" ], @[ @"healthy", @"Здоровое питание" ]
     ] selected:user[@"goal"] ?: @"lose"];
-    _calcResult = HALabel(@"Нажмите «Рассчитать».", 14, NSFontWeightRegular);
+    _calcResult = HATextLabel(@"Нажмите «Рассчитать».", 14, NSFontWeightRegular);
     for (NSTextField *field in @[ _calcAge, _calcHeight, _calcWeight ]) {
-        [field.widthAnchor constraintEqualToConstant:220].active = YES;
+        [self styleField:field width:260];
     }
-    return [self wrap:[self column:@[
-        HALabel(@"Калькулятор калорий", 26, NSFontWeightSemibold),
-        HALabel(@"Формула Миффлина — Сан Жеора, как в основной версии.", 13, NSFontWeightRegular),
-        _calcGender, _calcAge, _calcHeight, _calcWeight, _calcActivity, _calcGoal,
-        HAButton(@"Рассчитать", self, @selector(runCalculator:)),
+    NSStackView *form = [self column:@[
+        HAFormRow(@"Пол", _calcGender),
+        HAFormRow(@"Возраст", _calcAge),
+        HAFormRow(@"Рост, см", _calcHeight),
+        HAFormRow(@"Вес, кг", _calcWeight),
+        HAFormRow(@"Активность", _calcActivity),
+        HAFormRow(@"Цель", _calcGoal),
+        HAPrimaryButton(@"Рассчитать", self, @selector(runCalculator:)),
         _calcResult,
+        HACaption(@"BMR — базовый обмен: сколько калорий тело тратит за сутки в полном покое."),
+        HACaption(@"TDEE — суточный расход: BMR, умноженный на коэффициент вашей активности."),
+        HACaption(@"Норма — итоговые калории под цель: похудение −15%, набор массы +15%, поддержание без изменений."),
+        HACaption(@"БЖУ — белки, жиры и углеводы. Их граммы считаются от итоговой нормы калорий."),
+        HACaption(@"Коэффициенты активности: сидячий 1,2 · лёгкая 1,375 · умеренная 1,55 · высокая 1,725 · очень высокая 1,9."),
+    ]];
+    return [self wrap:[self column:@[
+        HAPageHeader(@"Калькулятор калорий",
+                     @"Сначала считаем базовый обмен и суточный расход, затем норму под вашу цель.",
+                     @"function", NSColor.systemOrangeColor),
+        HAInsetCard(form),
     ]]];
 }
 
@@ -545,7 +664,13 @@ static NSString *HAGoalTitle(NSString *goal) {
         const double target = ha::calculateTargetCalories(tdee, goal.UTF8String);
         const ha::Macros macros = ha::calculateMacros(target);
         _calcResult.stringValue = [NSString stringWithFormat:
-                                   @"BMR: %.1f ккал\nTDEE: %.1f ккал\nЦель (%@): %.0f ккал\nБелки %.1f г · Жиры %.1f г · Углеводы %.1f г",
+                                   @"Базовый обмен (BMR): %.0f ккал\n"
+                                   @"Это энергия, которую тело тратит за сутки в покое.\n\n"
+                                   @"Суточный расход (TDEE): %.0f ккал\n"
+                                   @"Это базовый обмен с учётом вашей активности.\n\n"
+                                   @"Норма под цель «%@»: %.0f ккал\n\n"
+                                   @"Белки %.1f г · Жиры %.1f г · Углеводы %.1f г\n"
+                                   @"БЖУ — белки, жиры и углеводы от этой нормы.",
                                    bmr, tdee, HAGoalTitle(goal), target, macros.protein, macros.fat, macros.carbs];
     } catch (const std::exception &ex) {
         _calcResult.stringValue = [NSString stringWithUTF8String:ex.what()];
@@ -561,28 +686,30 @@ static NSString *HAGoalTitle(NSString *goal) {
 
 - (NSView *)diaryPage {
     _diaryRows = HAMealsOnDay([self diaryDayString]);
-    _diaryTitle = HALabel([NSString stringWithFormat:@"Дневник · %@", [self diaryDayString]], 26, NSFontWeightSemibold);
-    _diaryTable = [[NSTableView alloc] initWithFrame:NSMakeRect(0, 0, 700, 280)];
+    _diaryTitle = HATextLabel([self diaryDayString], 13, NSFontWeightMedium);
+    _diaryTable = [[NSTableView alloc] init];
     _diaryTable.headerView = nil;
-    _diaryTable.rowHeight = 32;
+    _diaryTable.rowHeight = 36;
     NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:@"meal"];
     col.width = 680;
     [_diaryTable addTableColumn:col];
     _diaryTable.dataSource = self;
     _diaryTable.delegate = self;
-    NSScrollView *scroll = [[NSScrollView alloc] init];
-    scroll.documentView = _diaryTable;
-    scroll.hasVerticalScroller = YES;
-    scroll.translatesAutoresizingMaskIntoConstraints = NO;
-    [scroll.heightAnchor constraintEqualToConstant:280].active = YES;
-    [scroll.widthAnchor constraintEqualToConstant:700].active = YES;
+    _diaryTable.columnAutoresizingStyle = NSTableViewLastColumnOnlyAutoresizingStyle;
+    NSScrollView *scroll = [self listScroll:_diaryTable height:360];
     NSStackView *buttons = [NSStackView stackViewWithViews:@[
-        HAButton(@"Предыдущий день", self, @selector(prevDay:)),
-        HAButton(@"Следующий день", self, @selector(nextDay:)),
-        HAButton(@"Добавить еду", self, @selector(addMeal:)),
-        HAButton(@"Удалить выбранное", self, @selector(deleteMeal:)),
+        HASecondaryButton(@"Предыдущий день", self, @selector(prevDay:)),
+        HASecondaryButton(@"Следующий день", self, @selector(nextDay:)),
+        HAPrimaryButton(@"Добавить еду", self, @selector(addMeal:)),
+        HASecondaryButton(@"Удалить выбранное", self, @selector(deleteMeal:)),
     ]];
-    return [self column:@[ _diaryTitle, buttons, scroll ]];
+    buttons.spacing = 8;
+    return [self wrap:[self column:@[
+        HAPageHeader(@"Дневник питания", @"Записи выбранного дня и быстрый переход по датам.", @"book.fill", NSColor.systemBlueColor),
+        _diaryTitle,
+        buttons,
+        scroll,
+    ]]];
 }
 
 - (void)prevDay:(id)sender {
@@ -657,27 +784,38 @@ static NSString *HAGoalTitle(NSString *goal) {
     [self showPage:@"diary"];
 }
 
-- (NSString *)plannerTextForWeek:(NSString *)weekStart {
-    NSArray *days = @[ @"Понедельник", @"Вторник", @"Среда", @"Четверг", @"Пятница", @"Суббота", @"Воскресенье" ];
-    NSMutableString *text = [NSMutableString stringWithFormat:@"Неделя с %@\n\n", weekStart];
-    NSArray *plan = HALoadWeekPlan(weekStart);
-    if (plan.count == 0) {
-        [text appendString:@"План ещё не сохранён. Нажмите «Собрать неделю».\n"];
-    }
-    for (NSDictionary *item in plan) {
-        NSInteger day = [item[@"day_of_week"] integerValue];
-        NSString *dayName = (day >= 0 && day < (NSInteger)days.count) ? days[(NSUInteger)day] : @"День";
-        NSString *mealName = item[@"custom_meal"];
-        if (mealName.length == 0) {
-            mealName = HARecipeById([item[@"recipe_id"] intValue])[@"name"] ?: @"Блюдо";
+- (NSArray<NSDictionary *> *)plannerChoicesForMeal:(NSString *)mealType {
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSDictionary *recipe in HARecipesForActiveDiet()) {
+        if ([recipe[@"category"] isEqualToString:mealType]) {
+            [rows addObject:recipe];
         }
-        [text appendFormat:@"%@ · %@ · %@ · %.0f ккал\n",
-                           dayName, HAMealTitle(item[@"meal_type"]), mealName, [item[@"calories"] doubleValue]];
     }
-    [text appendString:@"\nСписок покупок:\n"];
+    return rows.count ? rows : HARecipesForActiveDiet();
+}
+
+- (NSPopUpButton *)plannerPopupForDay:(NSInteger)day meal:(NSString *)meal selectedId:(int)selectedId {
+    NSPopUpButton *popup = [[NSPopUpButton alloc] init];
+    [popup addItemWithTitle:@"Не выбрано"];
+    popup.lastItem.representedObject = @{};
+    NSArray *choices = [self plannerChoicesForMeal:meal];
+    for (NSDictionary *recipe in choices) {
+        [popup addItemWithTitle:[NSString stringWithFormat:@"%@ · %.0f ккал", recipe[@"name"], [recipe[@"calories"] doubleValue]]];
+        popup.lastItem.representedObject = recipe;
+        if ([recipe[@"id"] intValue] == selectedId) {
+            [popup selectItem:popup.lastItem];
+        }
+    }
+    [popup.widthAnchor constraintGreaterThanOrEqualToConstant:280].active = YES;
+    return popup;
+}
+
+- (NSString *)plannerShoppingText:(NSString *)weekStart {
+    NSMutableString *text = [NSMutableString stringWithString:@"Список покупок по сохранённому плану:\n"];
     NSArray *shop = HAShoppingList(weekStart);
     if (shop.count == 0) {
-        [text appendString:@"Пока пусто.\n"];
+        [text appendString:@"Пока пусто. Выберите блюда и нажмите «Сохранить план»."];
+        return text;
     }
     for (NSDictionary *row in shop) {
         [text appendFormat:@"• %@ — %.0f г\n", row[@"product"], [row[@"amount"] doubleValue]];
@@ -687,21 +825,51 @@ static NSString *HAGoalTitle(NSString *goal) {
 
 - (NSView *)plannerPage {
     NSString *week = HAWeekStartForDate(_plannerWeek);
-    _plannerText = [[NSTextView alloc] init];
-    _plannerText.editable = NO;
-    _plannerText.font = [NSFont systemFontOfSize:13];
-    _plannerText.string = [self plannerTextForWeek:week];
-    NSScrollView *scroll = [[NSScrollView alloc] init];
-    scroll.documentView = _plannerText;
-    scroll.hasVerticalScroller = YES;
-    [scroll.widthAnchor constraintEqualToConstant:720].active = YES;
-    [scroll.heightAnchor constraintEqualToConstant:420].active = YES;
+    NSArray *days = @[ @"Понедельник", @"Вторник", @"Среда", @"Четверг", @"Пятница", @"Суббота", @"Воскресенье" ];
+    NSArray *meals = @[ @"breakfast", @"lunch", @"dinner", @"snack" ];
+    NSMutableDictionary *saved = [NSMutableDictionary dictionary];
+    for (NSDictionary *item in HALoadWeekPlan(week)) {
+        NSString *key = [NSString stringWithFormat:@"%d-%@", [item[@"day_of_week"] intValue], item[@"meal_type"]];
+        saved[key] = item;
+    }
+    _plannerPopups = [NSMutableDictionary dictionary];
+    NSMutableArray *views = [NSMutableArray array];
+    NSDictionary *diet = HAActiveDietSummary();
+    [views addObject:HAPageHeader(@"Планировщик на неделю",
+                                  @"Блюда выбираете вы. Автозаполнение только предлагает варианты по вашей диете, их можно поменять.",
+                                  @"calendar", NSColor.systemPurpleColor)];
+    [views addObject:HACaption([NSString stringWithFormat:@"Неделя с %@. Сейчас открыты рецепты для «%@».", week, diet[@"title"]])];
     NSStackView *buttons = [NSStackView stackViewWithViews:@[
-        HAButton(@"Предыдущая неделя", self, @selector(prevWeek:)),
-        HAButton(@"Следующая неделя", self, @selector(nextWeek:)),
-        HAButton(@"Собрать неделю", self, @selector(buildWeek:)),
+        HASecondaryButton(@"Предыдущая неделя", self, @selector(prevWeek:)),
+        HASecondaryButton(@"Следующая неделя", self, @selector(nextWeek:)),
+        HASecondaryButton(@"Автозаполнение", self, @selector(buildWeek:)),
+        HAPrimaryButton(@"Сохранить план", self, @selector(savePlanner:)),
     ]];
-    return [self column:@[ HALabel(@"Планировщик на неделю", 26, NSFontWeightSemibold), buttons, scroll ]];
+    buttons.spacing = 8;
+    [views addObject:buttons];
+    for (NSInteger day = 0; day < 7; ++day) {
+        NSMutableArray *dayViews = [NSMutableArray arrayWithObject:HATextLabel(days[(NSUInteger)day], 16, NSFontWeightSemibold)];
+        for (NSString *meal in meals) {
+            NSString *key = [NSString stringWithFormat:@"%ld-%@", (long)day, meal];
+            int selectedId = [saved[key][@"recipe_id"] intValue];
+            NSPopUpButton *popup = [self plannerPopupForDay:day meal:meal selectedId:selectedId];
+            _plannerPopups[key] = popup;
+            [dayViews addObject:HAFormRow(HAMealTitle(meal), popup)];
+        }
+        [views addObject:HAInsetCard([self column:dayViews])];
+    }
+    _plannerShopping = [[NSTextView alloc] init];
+    _plannerShopping.editable = NO;
+    _plannerShopping.font = [NSFont systemFontOfSize:13];
+    _plannerShopping.string = [self plannerShoppingText:week];
+    _plannerShopping.textContainerInset = NSMakeSize(10, 10);
+    NSScrollView *scroll = [[NSScrollView alloc] init];
+    scroll.documentView = _plannerShopping;
+    scroll.hasVerticalScroller = YES;
+    scroll.borderType = NSBezelBorder;
+    [scroll.heightAnchor constraintGreaterThanOrEqualToConstant:160].active = YES;
+    [views addObject:scroll];
+    return [self wrap:[self column:views]];
 }
 
 - (void)prevWeek:(id)sender {
@@ -718,21 +886,44 @@ static NSString *HAGoalTitle(NSString *goal) {
 
 - (void)buildWeek:(id)sender {
     (void)sender;
-    NSArray *recipes = HARecommendRecipes();
-    if (recipes.count == 0) {
-        return;
-    }
-    NSMutableArray *items = [NSMutableArray array];
-    NSArray *meals = @[ @"breakfast", @"lunch", @"dinner" ];
+    NSArray *meals = @[ @"breakfast", @"lunch", @"dinner", @"snack" ];
     for (NSInteger day = 0; day < 7; ++day) {
-        for (NSUInteger m = 0; m < meals.count; ++m) {
-            NSDictionary *recipe = recipes[(NSUInteger)(day * 3 + (NSInteger)m) % recipes.count];
+        for (NSString *meal in meals) {
+            NSString *key = [NSString stringWithFormat:@"%ld-%@", (long)day, meal];
+            NSPopUpButton *popup = _plannerPopups[key];
+            NSArray *choices = [self plannerChoicesForMeal:meal];
+            if (choices.count == 0 || popup.numberOfItems < 2) {
+                continue;
+            }
+            NSDictionary *recipe = choices[(NSUInteger)day % choices.count];
+            for (NSMenuItem *item in popup.itemArray) {
+                NSDictionary *value = item.representedObject;
+                if ([value[@"id"] intValue] == [recipe[@"id"] intValue]) {
+                    [popup selectItem:item];
+                    break;
+                }
+            }
+        }
+    }
+}
+
+- (void)savePlanner:(id)sender {
+    (void)sender;
+    NSMutableArray *items = [NSMutableArray array];
+    NSArray *meals = @[ @"breakfast", @"lunch", @"dinner", @"snack" ];
+    for (NSInteger day = 0; day < 7; ++day) {
+        for (NSString *meal in meals) {
+            NSString *key = [NSString stringWithFormat:@"%ld-%@", (long)day, meal];
+            NSDictionary *recipe = _plannerPopups[key].selectedItem.representedObject;
+            if ([recipe[@"id"] intValue] <= 0) {
+                continue;
+            }
             [items addObject:@{
                 @"day_of_week" : @(day),
-                @"meal_type" : meals[m],
+                @"meal_type" : meal,
                 @"recipe_id" : recipe[@"id"],
-                @"custom_meal" : recipe[@"name"],
-                @"calories" : recipe[@"calories"],
+                @"custom_meal" : recipe[@"name"] ?: @"",
+                @"calories" : recipe[@"calories"] ?: @0,
             }];
         }
     }
@@ -746,8 +937,8 @@ static NSString *HAGoalTitle(NSString *goal) {
     _recipeSearch.target = self;
     _recipeSearch.action = @selector(searchChanged:);
     _recipeSearch.placeholderString = @"Поиск рецепта";
-    [_recipeSearch.widthAnchor constraintEqualToConstant:280].active = YES;
-    _recipeRows = HARecipes(@"");
+    [self styleField:_recipeSearch width:320];
+    _recipeRows = _recipeShowAll ? HARecipes(_recipeSearch.stringValue) : HARecipesForActiveDiet();
     _recipeTable = [[NSTableView alloc] init];
     _recipeTable.headerView = nil;
     _recipeTable.rowHeight = 36;
@@ -756,30 +947,71 @@ static NSString *HAGoalTitle(NSString *goal) {
     [_recipeTable addTableColumn:col];
     _recipeTable.dataSource = self;
     _recipeTable.delegate = self;
-    NSScrollView *left = [[NSScrollView alloc] init];
-    left.documentView = _recipeTable;
-    left.hasVerticalScroller = YES;
-    [left.widthAnchor constraintEqualToConstant:340].active = YES;
-    [left.heightAnchor constraintEqualToConstant:460].active = YES;
+    _recipeTable.columnAutoresizingStyle = NSTableViewLastColumnOnlyAutoresizingStyle;
+    NSScrollView *left = [self listScroll:_recipeTable height:460];
     _recipeDetails = [[NSTextView alloc] init];
     _recipeDetails.editable = NO;
     _recipeDetails.font = [NSFont systemFontOfSize:13];
+    _recipeDetails.textContainerInset = NSMakeSize(10, 10);
     NSScrollView *right = [[NSScrollView alloc] init];
     right.documentView = _recipeDetails;
     right.hasVerticalScroller = YES;
-    [right.widthAnchor constraintEqualToConstant:380].active = YES;
-    [right.heightAnchor constraintEqualToConstant:460].active = YES;
-    NSStackView *split = [NSStackView stackViewWithViews:@[ left, right ]];
-    split.spacing = 12;
-    NSStackView *actions = [NSStackView stackViewWithViews:@[
-        HAButton(@"Рекомендации", self, @selector(showRecommended:)),
-        HAButton(@"Сгенерировать рецепт", self, @selector(generateRecipe:)),
+    right.borderType = NSBezelBorder;
+    right.translatesAutoresizingMaskIntoConstraints = NO;
+    [right.heightAnchor constraintGreaterThanOrEqualToConstant:460].active = YES;
+    NSView *split = [[NSView alloc] init];
+    split.translatesAutoresizingMaskIntoConstraints = NO;
+    [split addSubview:left];
+    [split addSubview:right];
+    [NSLayoutConstraint activateConstraints:@[
+        [left.leadingAnchor constraintEqualToAnchor:split.leadingAnchor],
+        [left.topAnchor constraintEqualToAnchor:split.topAnchor],
+        [left.bottomAnchor constraintEqualToAnchor:split.bottomAnchor],
+        [left.widthAnchor constraintEqualToAnchor:split.widthAnchor multiplier:0.42],
+        [right.leadingAnchor constraintEqualToAnchor:left.trailingAnchor constant:12],
+        [right.trailingAnchor constraintEqualToAnchor:split.trailingAnchor],
+        [right.topAnchor constraintEqualToAnchor:split.topAnchor],
+        [right.bottomAnchor constraintEqualToAnchor:split.bottomAnchor],
+        [split.heightAnchor constraintGreaterThanOrEqualToConstant:460],
     ]];
-    return [self column:@[ HALabel(@"Рецепты", 26, NSFontWeightSemibold), _recipeSearch, actions, split ]];
+    NSStackView *actions = [NSStackView stackViewWithViews:@[
+        HASecondaryButton(@"Рецепты моей диеты", self, @selector(showDietRecipes:)),
+        HASecondaryButton(@"Все рецепты", self, @selector(showAllRecipes:)),
+        HASecondaryButton(@"Рекомендации", self, @selector(showRecommended:)),
+        HAPrimaryButton(@"Сгенерировать рецепт", self, @selector(generateRecipe:)),
+    ]];
+    actions.spacing = 8;
+    NSDictionary *diet = HAActiveDietSummary();
+    return [self wrap:[self column:@[
+        HAPageHeader(@"Рецепты",
+                     [NSString stringWithFormat:@"Сейчас показаны блюда для «%@». В карточке есть продукты, граммы и шаги приготовления.", diet[@"title"]],
+                     @"fork.knife", NSColor.systemRedColor),
+        _recipeSearch,
+        actions,
+        split,
+    ]]];
+}
+
+- (void)showDietRecipes:(id)sender {
+    (void)sender;
+    _recipeShowAll = NO;
+    _recipeRows = HARecipesForActiveDiet();
+    [_recipeTable reloadData];
+    if (_recipeRows.count > 0) {
+        [_recipeTable selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+    }
+}
+
+- (void)showAllRecipes:(id)sender {
+    (void)sender;
+    _recipeShowAll = YES;
+    _recipeRows = HARecipes(@"");
+    [_recipeTable reloadData];
 }
 
 - (void)showRecommended:(id)sender {
     (void)sender;
+    _recipeShowAll = NO;
     _recipeRows = HARecommendRecipes();
     [_recipeTable reloadData];
     if (_recipeRows.count > 0) {
@@ -796,8 +1028,7 @@ static NSString *HAGoalTitle(NSString *goal) {
     HASaveGeneratedRecipe(recipe, nil);
     _recipeRows = HARecipes(@"");
     [_recipeTable reloadData];
-    _recipeDetails.string = [NSString stringWithFormat:@"%@\n\n%@\n\n%@\n\n%.0f ккал",
-                             recipe[@"name"], recipe[@"details"], recipe[@"instructions"], [recipe[@"calories"] doubleValue]];
+    _recipeDetails.string = HARecipeCardText(HARecipes(recipe[@"name"]).firstObject ?: recipe);
 }
 
 - (NSView *)productsPage {
@@ -806,22 +1037,25 @@ static NSString *HAGoalTitle(NSString *goal) {
     _productSearch.target = self;
     _productSearch.action = @selector(searchChanged:);
     _productSearch.placeholderString = @"Поиск продукта";
-    [_productSearch.widthAnchor constraintEqualToConstant:280].active = YES;
+    [self styleField:_productSearch width:320];
     _productRows = HAProducts(@"");
     _productTable = [[NSTableView alloc] init];
     _productTable.headerView = nil;
-    _productTable.rowHeight = 32;
+    _productTable.rowHeight = 36;
     NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:@"product"];
     col.width = 700;
     [_productTable addTableColumn:col];
     _productTable.dataSource = self;
     _productTable.delegate = self;
-    NSScrollView *scroll = [[NSScrollView alloc] init];
-    scroll.documentView = _productTable;
-    scroll.hasVerticalScroller = YES;
-    [scroll.widthAnchor constraintEqualToConstant:720].active = YES;
-    [scroll.heightAnchor constraintEqualToConstant:500].active = YES;
-    return [self column:@[ HALabel(@"Продукты", 26, NSFontWeightSemibold), _productSearch, scroll ]];
+    _productTable.columnAutoresizingStyle = NSTableViewLastColumnOnlyAutoresizingStyle;
+    NSScrollView *scroll = [self listScroll:_productTable height:480];
+    return [self wrap:[self column:@[
+        HAPageHeader(@"Продукты",
+                     [NSString stringWithFormat:@"Справочник калорийности на 100 грамм. Сейчас в базе %lu продуктов.", (unsigned long)HAProducts(@"").count],
+                     @"leaf.fill", NSColor.systemGreenColor),
+        _productSearch,
+        scroll,
+    ]]];
 }
 
 - (void)applySearch {
@@ -829,7 +1063,14 @@ static NSString *HAGoalTitle(NSString *goal) {
         _productRows = HAProducts(_productSearch.stringValue);
         [_productTable reloadData];
     } else if ([_pageId isEqualToString:@"recipes"] && _recipeSearch) {
-        _recipeRows = HARecipes(_recipeSearch.stringValue);
+        NSString *query = _recipeSearch.stringValue.lowercaseString ?: @"";
+        NSMutableArray *filtered = [NSMutableArray array];
+        for (NSDictionary *recipe in (_recipeShowAll ? HARecipes(@"") : HARecipesForActiveDiet())) {
+            if (query.length == 0 || [[recipe[@"name"] lowercaseString] containsString:query]) {
+                [filtered addObject:recipe];
+            }
+        }
+        _recipeRows = filtered;
         [_recipeTable reloadData];
     }
 }
@@ -840,34 +1081,45 @@ static NSString *HAGoalTitle(NSString *goal) {
 }
 
 - (void)controlTextDidChange:(NSNotification *)notification {
-    (void)notification;
+    if (notification.object == _chatInput) {
+        return;
+    }
     [self applySearch];
 }
 
 - (NSView *)photoPage {
     NSMutableArray *views = [NSMutableArray arrayWithObjects:
-                             HALabel(@"Фото еды", 26, NSFontWeightSemibold),
-                             HALabel(@"Распознавание идёт через Vision на процессоре M. Если ответ неверный, нажмите «Неверно».", 13, NSFontWeightRegular),
-                             HAButton(@"Выбрать фото", self, @selector(choosePhoto:)),
+                             HAPageHeader(@"Фото еды",
+                                          @"Распознавание идёт через Vision на процессоре M. Если на снимке нет еды, приложение так и скажет.",
+                                          @"camera.fill", NSColor.systemPinkColor),
+                             HAPrimaryButton(@"Выбрать фото", self, @selector(choosePhoto:)),
                              nil];
     if (_photoPath.length) {
         NSImageView *image = [[NSImageView alloc] init];
         image.image = [[NSImage alloc] initWithContentsOfFile:_photoPath];
         image.imageScaling = NSImageScaleProportionallyUpOrDown;
-        [image.widthAnchor constraintEqualToConstant:280].active = YES;
-        [image.heightAnchor constraintEqualToConstant:200].active = YES;
-        [views addObject:image];
-        [views addObject:HAButton(@"Проанализировать", self, @selector(analyzePhoto:))];
+        image.wantsLayer = YES;
+        image.layer.cornerRadius = 14;
+        image.layer.masksToBounds = YES;
+        [image.widthAnchor constraintEqualToConstant:320].active = YES;
+        [image.heightAnchor constraintEqualToConstant:220].active = YES;
+        [views addObject:HAInsetCard(image)];
+        [views addObject:HAPrimaryButton(@"Проанализировать", self, @selector(analyzePhoto:))];
     }
     if (_photoResult) {
-        [views addObject:HALabel([NSString stringWithFormat:@"%@\n%.0f ккал · %.0f г\nУверенность: %.0f%%\n%@",
-                                  _photoResult[@"name"], [_photoResult[@"calories"] doubleValue],
-                                  [_photoResult[@"grams"] doubleValue],
-                                  [_photoResult[@"confidence"] doubleValue] * 100.0,
-                                  _photoResult[@"note"] ?: @""],
-                                 14, NSFontWeightRegular)];
-        [views addObject:HAButton(@"Неверно", self, @selector(correctPhoto:))];
-        [views addObject:HAButton(@"Добавить в дневник", self, @selector(addPhotoMeal:))];
+        BOOL noFood = [_photoResult[@"no_food"] boolValue];
+        NSString *text = noFood
+            ? @"Еды на фото нет\nНа этом снимке модель не нашла еду. Можно выбрать другое фото или нажать «Неверно», если еда всё же есть."
+            : [NSString stringWithFormat:@"%@\n%.0f ккал · %.0f г\nУверенность: %.0f%%\n%@",
+                                         _photoResult[@"name"], [_photoResult[@"calories"] doubleValue],
+                                         [_photoResult[@"grams"] doubleValue],
+                                         [_photoResult[@"confidence"] doubleValue] * 100.0,
+                                         _photoResult[@"note"] ?: @""];
+        [views addObject:HAInsetCard(HATextLabel(text, 14, NSFontWeightRegular))];
+        [views addObject:HASecondaryButton(@"Неверно", self, @selector(correctPhoto:))];
+        if (!noFood) {
+            [views addObject:HAPrimaryButton(@"Добавить в дневник", self, @selector(addPhotoMeal:))];
+        }
     }
     return [self wrap:[self column:views]];
 }
@@ -948,7 +1200,7 @@ static NSString *HAGoalTitle(NSString *goal) {
 
 - (void)addPhotoMeal:(id)sender {
     (void)sender;
-    if (!_photoResult) {
+    if (!_photoResult || [_photoResult[@"no_food"] boolValue]) {
         return;
     }
     HAAddMeal(@{
@@ -965,84 +1217,295 @@ static NSString *HAGoalTitle(NSString *goal) {
     [_sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:3] byExtendingSelection:NO];
 }
 
+- (void)addChatBubbleUser:(BOOL)fromUser text:(NSString *)text captureAssistant:(BOOL)capture {
+    NSTextField *label = nil;
+    NSView *row = HAChatBubble(fromUser, text, &label);
+    [_chatStack addArrangedSubview:row];
+    HAPinWidth(row, _chatStack);
+    if (capture) {
+        _assistantLabel = label;
+    }
+    HAScrollToBottom(_chatScroll);
+}
+
 - (NSView *)chatPage {
-    _chatView = [[NSTextView alloc] init];
-    _chatView.editable = NO;
-    _chatView.font = [NSFont systemFontOfSize:13];
-    NSMutableString *history = [NSMutableString string];
-    for (NSDictionary *item in HAChatHistory()) {
-        [history appendFormat:@"%@: %@\n\n", [item[@"role"] isEqualToString:@"user"] ? @"Вы" : @"Нутрициолог", item[@"content"]];
+    _chatStack = [[NSStackView alloc] init];
+    _chatStack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    _chatStack.alignment = NSLayoutAttributeLeading;
+    _chatStack.spacing = 10;
+    _chatStack.translatesAutoresizingMaskIntoConstraints = NO;
+
+    HAFlippedView *doc = [[HAFlippedView alloc] init];
+    doc.translatesAutoresizingMaskIntoConstraints = NO;
+    [doc addSubview:_chatStack];
+
+    _chatScroll = [[NSScrollView alloc] init];
+    _chatScroll.hasVerticalScroller = YES;
+    _chatScroll.drawsBackground = NO;
+    _chatScroll.borderType = NSNoBorder;
+    _chatScroll.documentView = doc;
+    _chatScroll.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSArray *history = HAChatHistory();
+    if (history.count == 0 && !_chatBusy) {
+        [self addChatBubbleUser:NO text:@"Задайте вопрос о питании. Ответ появится здесь по мере того, как модель думает и пишет." captureAssistant:NO];
     }
-    if (history.length == 0) {
-        [history appendString:@"Задайте вопрос о питании. Чат использует локальную модель на порту 11435.\n"];
+    for (NSDictionary *item in history) {
+        BOOL user = [item[@"role"] isEqualToString:@"user"];
+        [self addChatBubbleUser:user text:item[@"content"] captureAssistant:NO];
     }
-    _chatView.string = history;
-    NSScrollView *scroll = [[NSScrollView alloc] init];
-    scroll.documentView = _chatView;
-    scroll.hasVerticalScroller = YES;
-    [scroll.widthAnchor constraintEqualToConstant:720].active = YES;
-    [scroll.heightAnchor constraintEqualToConstant:460].active = YES;
+    if (_chatBusy) {
+        NSString *text = _visibleAnswer.length ? _visibleAnswer : [self thinkingText];
+        [self addChatBubbleUser:NO text:text captureAssistant:YES];
+    }
+
     _chatInput = [[NSTextField alloc] init];
-    _chatInput.placeholderString = @"Ваш вопрос";
-    [_chatInput.widthAnchor constraintEqualToConstant:560].active = YES;
-    NSStackView *row = [NSStackView stackViewWithViews:@[ _chatInput, HAButton(@"Отправить", self, @selector(sendChat:)) ]];
-    return [self column:@[ HALabel(@"AI нутрициолог", 26, NSFontWeightSemibold), scroll, row ]];
+    _chatInput.placeholderString = @"Ваш вопрос о питании";
+    _chatInput.delegate = self;
+    _chatInput.enabled = !_chatBusy;
+    _chatSend = HAPrimaryButton(@"Отправить", self, @selector(sendChat:));
+    _chatSend.enabled = !_chatBusy;
+    NSStackView *row = [NSStackView stackViewWithViews:@[ _chatInput, _chatSend ]];
+    row.spacing = 10;
+    [_chatInput setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    NSView *page = [[NSView alloc] init];
+    NSView *header = HAPageHeader(@"AI нутрициолог",
+                                  @"Локальный чат. Пока модель думает, это видно в сообщении, затем ответ печатается по буквам.",
+                                  @"bubble.left.and.bubble.right.fill", NSColor.systemTealColor);
+    header.translatesAutoresizingMaskIntoConstraints = NO;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [page addSubview:header];
+    [page addSubview:_chatScroll];
+    [page addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [header.topAnchor constraintEqualToAnchor:page.topAnchor],
+        [header.leadingAnchor constraintEqualToAnchor:page.leadingAnchor],
+        [header.trailingAnchor constraintEqualToAnchor:page.trailingAnchor],
+        [_chatScroll.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:14],
+        [_chatScroll.leadingAnchor constraintEqualToAnchor:page.leadingAnchor],
+        [_chatScroll.trailingAnchor constraintEqualToAnchor:page.trailingAnchor],
+        [_chatScroll.bottomAnchor constraintEqualToAnchor:row.topAnchor constant:-12],
+        [row.leadingAnchor constraintEqualToAnchor:page.leadingAnchor],
+        [row.trailingAnchor constraintEqualToAnchor:page.trailingAnchor],
+        [row.bottomAnchor constraintEqualToAnchor:page.bottomAnchor],
+        [_chatInput.heightAnchor constraintEqualToConstant:32],
+        [doc.widthAnchor constraintEqualToAnchor:_chatScroll.contentView.widthAnchor],
+        [_chatStack.topAnchor constraintEqualToAnchor:doc.topAnchor constant:8],
+        [_chatStack.leadingAnchor constraintEqualToAnchor:doc.leadingAnchor constant:4],
+        [_chatStack.trailingAnchor constraintEqualToAnchor:doc.trailingAnchor constant:-4],
+        [_chatStack.bottomAnchor constraintEqualToAnchor:doc.bottomAnchor constant:-8],
+    ]];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        HAScrollToBottom(self->_chatScroll);
+    });
+    return page;
+}
+
+- (NSString *)thinkingText {
+    NSArray *dots = @[ @"Думает", @"Думает.", @"Думает..", @"Думает..." ];
+    return dots[(NSUInteger)(_thinkStep % 4)];
+}
+
+- (void)refreshThinking {
+    if (!_chatBusy || _thinkShown || !_assistantLabel) {
+        return;
+    }
+    _thinkStep += 1;
+    _assistantLabel.stringValue = [self thinkingText];
+    HAScrollToBottom(_chatScroll);
+}
+
+- (void)startTypewriter {
+    if (_typeTimer) {
+        return;
+    }
+    _typeTimer = [NSTimer scheduledTimerWithTimeInterval:0.016
+                                                  target:self
+                                                selector:@selector(typeNextCharacter:)
+                                                userInfo:nil
+                                                 repeats:YES];
+}
+
+- (void)typeNextCharacter:(NSTimer *)timer {
+    (void)timer;
+    if (_pendingChars.length == 0) {
+        if (_streamDone) {
+            [self finishChatIfReady];
+        }
+        return;
+    }
+    if (!_thinkShown) {
+        _thinkShown = YES;
+        [_visibleAnswer setString:@""];
+        [_thinkTimer invalidate];
+        _thinkTimer = nil;
+    }
+    NSRange range = [_pendingChars rangeOfComposedCharacterSequenceAtIndex:0];
+    NSString *piece = [_pendingChars substringWithRange:range];
+    [_pendingChars deleteCharactersInRange:range];
+    [_visibleAnswer appendString:piece];
+    if (_assistantLabel && [_pageId isEqualToString:@"chat"]) {
+        _assistantLabel.stringValue = _visibleAnswer;
+        HAScrollToBottom(_chatScroll);
+    }
+}
+
+- (void)finishChatIfReady {
+    if (!_streamDone || _pendingChars.length) {
+        return;
+    }
+    [_typeTimer invalidate];
+    _typeTimer = nil;
+    [_thinkTimer invalidate];
+    _thinkTimer = nil;
+    NSString *answer = [_fullAnswer stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (answer.length == 0) {
+        answer = @"Локальная модель чата сейчас недоступна.";
+    }
+    HAAppendChat(@"assistant", answer);
+    _chatBusy = NO;
+    _streamDone = NO;
+    _thinkShown = NO;
+    _chatSend.enabled = YES;
+    _chatInput.enabled = YES;
+    if ([_pageId isEqualToString:@"chat"]) {
+        if (_assistantLabel) {
+            _assistantLabel.stringValue = answer;
+        }
+        HAScrollToBottom(_chatScroll);
+        [_chatInput.window makeFirstResponder:_chatInput];
+    }
 }
 
 - (void)sendChat:(id)sender {
     (void)sender;
+    if (_chatBusy) {
+        return;
+    }
     NSString *text = [_chatInput.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (text.length == 0) {
         return;
     }
     _chatInput.stringValue = @"";
     HAAppendChat(@"user", text);
-    [self showPage:@"chat"];
+    if (_chatStack.arrangedSubviews.count == 1 && HAChatHistory().count == 1) {
+        for (NSView *view in _chatStack.arrangedSubviews.copy) {
+            [_chatStack removeArrangedSubview:view];
+            [view removeFromSuperview];
+        }
+    }
+    [self addChatBubbleUser:YES text:text captureAssistant:NO];
+    [_visibleAnswer setString:@""];
+    [_fullAnswer setString:@""];
+    [_pendingChars setString:@""];
+    _chatBusy = YES;
+    _streamDone = NO;
+    _thinkShown = NO;
+    _thinkStep = 0;
+    _chatSend.enabled = NO;
+    _chatInput.enabled = NO;
+    [self addChatBubbleUser:NO text:[self thinkingText] captureAssistant:YES];
+    [_thinkTimer invalidate];
+    _thinkTimer = [NSTimer scheduledTimerWithTimeInterval:0.38
+                                                   target:self
+                                                 selector:@selector(refreshThinking)
+                                                 userInfo:nil
+                                                  repeats:YES];
+    [self startTypewriter];
+
     NSDictionary *user = HALoadUser();
     NSString *context = [NSString stringWithFormat:@"имя %@, норма %.0f ккал, цель %@",
                          user[@"name"] ?: @"", [user[@"target_calories"] doubleValue], user[@"goal"] ?: @""];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSError *error = nil;
-        NSString *answer = HAOllamaChat(text, context, HAChatHistory(), &error);
-        if (!answer) {
-            answer = error.localizedDescription ?: @"Локальная модель чата сейчас недоступна.";
-        }
-        HAAppendChat(@"assistant", answer);
+    NSArray *history = HAChatHistory();
+    if (history.count > 0) {
+        history = [history subarrayWithRange:NSMakeRange(0, history.count - 1)];
+    }
+    HAOllamaChatStream(text, context, history, ^(NSString *delta, BOOL done, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if ([self->_pageId isEqualToString:@"chat"]) {
-                [self showPage:@"chat"];
+            if (error && self->_fullAnswer.length == 0) {
+                [self->_pendingChars appendString:error.localizedDescription ?: @"Локальная модель чата сейчас недоступна."];
+                [self->_fullAnswer appendString:error.localizedDescription ?: @"Локальная модель чата сейчас недоступна."];
+            } else if (delta.length) {
+                [self->_pendingChars appendString:delta];
+                [self->_fullAnswer appendString:delta];
+            }
+            if (done) {
+                self->_streamDone = YES;
             }
         });
     });
 }
 
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector {
+    (void)textView;
+    if (control == _chatInput && commandSelector == @selector(insertNewline:)) {
+        [self sendChat:nil];
+        return YES;
+    }
+    return NO;
+}
+
 - (NSView *)analyticsPage {
-    NSMutableArray *views = [NSMutableArray arrayWithObject:HALabel(@"Аналитика за 7 дней", 26, NSFontWeightSemibold)];
+    NSMutableArray *views = [NSMutableArray arrayWithObject:
+                             HAPageHeader(@"Аналитика за 7 дней", @"Калории по дням относительно вашей нормы.", @"chart.bar.fill", NSColor.systemTealColor)];
     const double target = [HALoadUser()[@"target_calories"] doubleValue];
     NSArray *stats = HAWeekStats();
-    HABarChartView *chart = [[HABarChartView alloc] initWithFrame:NSMakeRect(0, 0, 720, 180)];
+    HABarChartView *chart = [[HABarChartView alloc] initWithFrame:NSMakeRect(0, 0, 720, 210)];
     chart.rows = stats;
     chart.target = target;
-    [chart.widthAnchor constraintEqualToConstant:720].active = YES;
-    [chart.heightAnchor constraintEqualToConstant:180].active = YES;
+    [chart.heightAnchor constraintEqualToConstant:210].active = YES;
     [views addObject:chart];
+    NSMutableArray *rows = [NSMutableArray array];
     for (NSDictionary *row in stats) {
-        [views addObject:HALabel([NSString stringWithFormat:@"%@  ·  %.0f ккал из %.0f",
-                                  row[@"day"], [row[@"calories"] doubleValue], target],
-                                 14, NSFontWeightRegular)];
+        [rows addObject:HAProgressRow(row[@"day"], [row[@"calories"] doubleValue], target, HAAccentColor())];
     }
-    [views addObject:HALabel(HAPredictWeight()[@"message"] ?: @"", 13, NSFontWeightRegular)];
+    NSStackView *list = [self column:rows];
+    [views addObject:HAInsetCard(list)];
+    [views addObject:HACaption(HAPredictWeight()[@"message"] ?: @"")];
     return [self wrap:[self column:views]];
 }
 
 - (NSView *)achievementsPage {
-    NSMutableArray *views = [NSMutableArray arrayWithObject:HALabel(@"Достижения", 26, NSFontWeightSemibold)];
+    NSMutableArray *views = [NSMutableArray arrayWithObjects:
+                             HAPageHeader(@"Достижения",
+                                          @"Награда открывается сама, когда вы выполняете условие. Ниже видно, что уже сделано и чего не хватает.",
+                                          @"star.circle.fill", NSColor.systemYellowColor),
+                             HACaption(@"Опыт дают записи в дневнике и открытые достижения. Каждые 100 очков опыта повышают уровень."),
+                             nil];
     for (NSDictionary *item in HAAchievements()) {
-        NSString *mark = [item[@"unlocked"] boolValue] ? @"Открыто" : @"Ещё нет";
-        [views addObject:HALabel([NSString stringWithFormat:@"%@ — %@\n%@", mark, item[@"title"], item[@"details"]],
-                                 14, NSFontWeightRegular)];
+        BOOL unlocked = [item[@"unlocked"] boolValue];
+        NSImageView *icon = [[NSImageView alloc] init];
+        icon.image = HABadgeIcon(unlocked ? @"star.fill" : @"lock.fill", unlocked ? NSColor.systemYellowColor : NSColor.systemGrayColor);
+        icon.translatesAutoresizingMaskIntoConstraints = NO;
+        [icon.widthAnchor constraintEqualToConstant:28].active = YES;
+        [icon.heightAnchor constraintEqualToConstant:28].active = YES;
+        NSStackView *text = [NSStackView stackViewWithViews:@[
+            HATextLabel(item[@"title"] ?: @"", 15, NSFontWeightSemibold),
+            HACaption([NSString stringWithFormat:@"Условие: %@", item[@"details"] ?: @""]),
+            HACaption(item[@"progress"] ?: (unlocked ? @"Открыто" : @"Ещё нет")),
+        ]];
+        text.orientation = NSUserInterfaceLayoutOrientationVertical;
+        text.alignment = NSLayoutAttributeLeading;
+        text.spacing = 4;
+        NSStackView *row = [NSStackView stackViewWithViews:@[ icon, text ]];
+        row.alignment = NSLayoutAttributeTop;
+        row.spacing = 12;
+        [views addObject:HAInsetCard(row)];
     }
     return [self wrap:[self column:views]];
+}
+
+- (BOOL)validClockTime:(NSString *)value {
+    NSArray *parts = [value componentsSeparatedByString:@":"];
+    if (parts.count != 2) {
+        return NO;
+    }
+    NSInteger hour = [parts[0] integerValue];
+    NSInteger minute = [parts[1] integerValue];
+    NSString *hourText = parts[0];
+    NSString *minuteText = parts[1];
+    return hourText.length > 0 && minuteText.length == 2 && hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
 }
 
 - (NSView *)notificationsPage {
@@ -1055,38 +1518,109 @@ static NSString *HAGoalTitle(NSString *goal) {
     _notifyLunch.stringValue = config[@"lunch"] ?: @"13:00";
     _notifyDinner = [[NSTextField alloc] init];
     _notifyDinner.stringValue = config[@"dinner"] ?: @"19:00";
+    _notifyWaterMorning = [[NSTextField alloc] init];
+    _notifyWaterMorning.stringValue = config[@"water_morning"] ?: @"08:30";
     _notifyWater = [[NSTextField alloc] init];
     _notifyWater.stringValue = config[@"water"] ?: @"12:00";
-    for (NSTextField *field in @[ _notifyBreakfast, _notifyLunch, _notifyDinner, _notifyWater ]) {
-        [field.widthAnchor constraintEqualToConstant:120].active = YES;
+    _notifyWaterAfternoon = [[NSTextField alloc] init];
+    _notifyWaterAfternoon.stringValue = config[@"water_afternoon"] ?: @"15:30";
+    _notifyWaterEvening = [[NSTextField alloc] init];
+    _notifyWaterEvening.stringValue = config[@"water_evening"] ?: @"18:00";
+    for (NSTextField *field in @[ _notifyBreakfast, _notifyLunch, _notifyDinner, _notifyWaterMorning, _notifyWater, _notifyWaterAfternoon, _notifyWaterEvening ]) {
+        field.placeholderString = @"ЧЧ:ММ";
+        [self styleField:field width:120];
     }
-    return [self wrap:[self column:@[
-        HALabel(@"Уведомления", 26, NSFontWeightSemibold),
-        HALabel(@"Напоминания приходят через Центр уведомлений macOS.", 13, NSFontWeightRegular),
+    _notifyStatus = HACaption(@"Время — это часы суток, а не срок «через сколько часов».");
+    NSStackView *form = [self column:@[
         _notifyEnabled,
-        HALabel(@"Завтрак", 12, NSFontWeightRegular), _notifyBreakfast,
-        HALabel(@"Обед", 12, NSFontWeightRegular), _notifyLunch,
-        HALabel(@"Ужин", 12, NSFontWeightRegular), _notifyDinner,
-        HALabel(@"Вода", 12, NSFontWeightRegular), _notifyWater,
-        HAButton(@"Сохранить напоминания", self, @selector(saveNotifications:)),
+        HACaption(@"Пишите время как на часах. 12:00 — это полдень, а 15:30 — половина четвёртого дня."),
+        HAFormRow(@"Завтрак в", _notifyBreakfast),
+        HAFormRow(@"Обед в", _notifyLunch),
+        HAFormRow(@"Ужин в", _notifyDinner),
+        HAFormRow(@"Вода утром в", _notifyWaterMorning),
+        HAFormRow(@"Вода днём в", _notifyWater),
+        HAFormRow(@"Вода в 15:30", _notifyWaterAfternoon),
+        HAFormRow(@"Вода вечером в", _notifyWaterEvening),
+        HACaption(@"Например, 15:30 значит: в 15:30 придёт уведомление «Пора выпить стакан воды»."),
+        HAPrimaryButton(@"Сохранить напоминания", self, @selector(saveNotifications:)),
+        _notifyStatus,
+    ]];
+    return [self wrap:[self column:@[
+        HAPageHeader(@"Уведомления", @"Каждое поле — точное время суток, когда придёт напоминание.", @"bell.fill", NSColor.systemOrangeColor),
+        HAInsetCard(form),
     ]]];
 }
 
 - (void)saveNotifications:(id)sender {
     (void)sender;
+    NSArray *times = @[
+        _notifyBreakfast.stringValue ?: @"",
+        _notifyLunch.stringValue ?: @"",
+        _notifyDinner.stringValue ?: @"",
+        _notifyWaterMorning.stringValue ?: @"",
+        _notifyWater.stringValue ?: @"",
+        _notifyWaterAfternoon.stringValue ?: @"",
+        _notifyWaterEvening.stringValue ?: @"",
+    ];
+    for (NSString *time in times) {
+        if (![self validClockTime:time]) {
+            _notifyStatus.stringValue = @"Проверьте время. Нужен формат ЧЧ:ММ, например 15:30.";
+            return;
+        }
+    }
     HASaveNotificationConfig(@{
         @"enabled" : @(_notifyEnabled.state == NSControlStateValueOn),
-        @"breakfast" : _notifyBreakfast.stringValue ?: @"08:00",
-        @"lunch" : _notifyLunch.stringValue ?: @"13:00",
-        @"dinner" : _notifyDinner.stringValue ?: @"19:00",
-        @"water" : _notifyWater.stringValue ?: @"12:00",
+        @"breakfast" : _notifyBreakfast.stringValue,
+        @"lunch" : _notifyLunch.stringValue,
+        @"dinner" : _notifyDinner.stringValue,
+        @"water_morning" : _notifyWaterMorning.stringValue,
+        @"water" : _notifyWater.stringValue,
+        @"water_afternoon" : _notifyWaterAfternoon.stringValue,
+        @"water_evening" : _notifyWaterEvening.stringValue,
     });
     HAScheduleNotifications();
+    _notifyStatus.stringValue = [NSString stringWithFormat:@"Сохранено. Вода в %@ придёт именно в это время суток.", _notifyWaterAfternoon.stringValue];
+}
+
+- (NSDictionary *)currentDietSelection {
+    return @{
+        @"pevzner" : _pevznerPopup.selectedItem.representedObject ?: @"pevzner_15",
+        @"keto" : @(_ketoBox.state == NSControlStateValueOn),
+        @"paleo" : @(_paleoBox.state == NSControlStateValueOn),
+        @"if" : @(_ifBox.state == NSControlStateValueOn),
+    };
+}
+
+- (NSString *)dietAdviceText:(NSDictionary *)settings {
+    NSDictionary *summary = HADietSummary(settings);
+    NSMutableString *text = [NSMutableString stringWithFormat:@"%@. %@\nМожно: %@\nЛучше избегать: %@\nДополнительно: %@\n\nРекомендуемые блюда:\n",
+                             summary[@"title"], summary[@"details"], summary[@"allowed"], summary[@"avoid"], summary[@"modes"]];
+    NSArray *recipes = HARecipesMatchingDiet(settings);
+    NSUInteger limit = MIN((NSUInteger)8, recipes.count);
+    if (limit == 0) {
+        [text appendString:@"Пока нет подходящих рецептов."];
+    }
+    for (NSUInteger i = 0; i < limit; ++i) {
+        NSDictionary *recipe = recipes[i];
+        [text appendFormat:@"• %@ — %.0f ккал\n", recipe[@"name"], [recipe[@"calories"] doubleValue]];
+    }
+    [text appendString:@"\nПолные рецепты с продуктами и шагами открываются на странице «Рецепты»."];
+    return text;
+}
+
+- (void)refreshDietAdvice {
+    _dietAdvice.stringValue = [self dietAdviceText:[self currentDietSelection]];
 }
 
 - (NSView *)dietsPage {
     NSDictionary *saved = HALoadSpecialDiets();
+    if (saved.count == 0) {
+        NSString *profileDiet = HALoadUser()[@"diet_type"];
+        saved = @{@"pevzner" : profileDiet.length ? profileDiet : @"pevzner_15", @"keto" : @NO, @"paleo" : @NO, @"if" : @NO};
+    }
     _pevznerPopup = [[NSPopUpButton alloc] init];
+    _pevznerPopup.target = self;
+    _pevznerPopup.action = @selector(dietChanged:);
     for (NSDictionary *diet in HAPevznerDiets()) {
         [_pevznerPopup addItemWithTitle:[NSString stringWithFormat:@"%@ — %@", diet[@"title"], diet[@"details"]]];
         _pevznerPopup.lastItem.representedObject = diet[@"id"];
@@ -1094,86 +1628,180 @@ static NSString *HAGoalTitle(NSString *goal) {
             [_pevznerPopup selectItem:_pevznerPopup.lastItem];
         }
     }
-    [_pevznerPopup.widthAnchor constraintEqualToConstant:720].active = YES;
-    _ketoBox = [NSButton checkboxWithTitle:@"Кето" target:nil action:nil];
-    _paleoBox = [NSButton checkboxWithTitle:@"Палео" target:nil action:nil];
-    _ifBox = [NSButton checkboxWithTitle:@"Интервальное голодание 16/8" target:nil action:nil];
+    [_pevznerPopup.widthAnchor constraintGreaterThanOrEqualToConstant:420].active = YES;
+    _ketoBox = [NSButton checkboxWithTitle:@"Кето" target:self action:@selector(dietChanged:)];
+    _paleoBox = [NSButton checkboxWithTitle:@"Палео" target:self action:@selector(dietChanged:)];
+    _ifBox = [NSButton checkboxWithTitle:@"Интервальное голодание 16/8" target:self action:@selector(dietChanged:)];
     _ketoBox.state = [saved[@"keto"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
     _paleoBox.state = [saved[@"paleo"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
     _ifBox.state = [saved[@"if"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+    _dietStatus = HACaption([NSString stringWithFormat:@"Диета сохраняется в вашем профиле, в базе приложения:\n%@", HADatabasePath()]);
+    _dietAdvice = HATextLabel([self dietAdviceText:saved], 13, NSFontWeightRegular);
     NSMutableArray *views = [NSMutableArray arrayWithObjects:
-                             HALabel(@"Диеты", 26, NSFontWeightSemibold),
-                             HALabel(@"Столы Певзнера", 16, NSFontWeightMedium),
-                             _pevznerPopup,
-                             HALabel(@"Специальные режимы", 16, NSFontWeightMedium),
-                             _ketoBox, _paleoBox, _ifBox,
-                             HAButton(@"Сохранить диеты", self, @selector(saveDiets:)),
+                             HAPageHeader(@"Диеты", @"Выберите стол, сохраните его в профиль и сразу увидите рекомендации и блюда.", @"cross.case.fill", HAAccentColor()),
+                             HAInsetCard([self column:@[
+                                 HATextLabel(@"Столы Певзнера", 16, NSFontWeightMedium),
+                                 _pevznerPopup,
+                                 HATextLabel(@"Специальные режимы", 16, NSFontWeightMedium),
+                                 _ketoBox, _paleoBox, _ifBox,
+                                 HAPrimaryButton(@"Сохранить диеты", self, @selector(saveDiets:)),
+                                 _dietStatus,
+                             ]]),
+                             HAInsetCard(_dietAdvice),
                              nil];
-    for (NSDictionary *diet in HAPevznerDiets()) {
-        [views addObject:HALabel([NSString stringWithFormat:@"%@. %@", diet[@"title"], diet[@"details"]], 13, NSFontWeightRegular)];
-    }
-    for (NSDictionary *diet in HASpecialDiets()) {
-        [views addObject:HALabel([NSString stringWithFormat:@"%@. %@", diet[@"title"], diet[@"details"]], 13, NSFontWeightRegular)];
-    }
     return [self wrap:[self column:views]];
+}
+
+- (void)dietChanged:(id)sender {
+    (void)sender;
+    [self refreshDietAdvice];
 }
 
 - (void)saveDiets:(id)sender {
     (void)sender;
-    HASaveSpecialDiets(@{
-        @"pevzner" : _pevznerPopup.selectedItem.representedObject ?: @"pevzner_15",
-        @"keto" : @(_ketoBox.state == NSControlStateValueOn),
-        @"paleo" : @(_paleoBox.state == NSControlStateValueOn),
-        @"if" : @(_ifBox.state == NSControlStateValueOn),
-    });
+    if (!HAHasUser()) {
+        _dietStatus.stringValue = @"Сначала заполните профиль, иначе диету некуда сохранить.";
+        return;
+    }
+    NSDictionary *settings = [self currentDietSelection];
+    HASaveSpecialDiets(settings);
+    NSDictionary *summary = HADietSummary(settings);
+    _dietStatus.stringValue = [NSString stringWithFormat:@"Сохранено в профиль: %@. Файл базы:\n%@", summary[@"title"], HADatabasePath()];
+    [self refreshDietAdvice];
 }
 
 - (NSView *)servicesPage {
     NSDictionary *models = HAVerifyModels();
     NSDictionary *api = HALoadAPIStatus();
-    _servicesStatus = HALabel([NSString stringWithFormat:@"%@\n%@\nБаза: %@",
-                               models[@"message"], api[@"message"], HADatabasePath()],
-                              13, NSFontWeightRegular);
+    _servicesStatus = HATextLabel([NSString stringWithFormat:@"%@\n%@\nБаза: %@",
+                                   models[@"message"], api[@"message"], HADatabasePath()],
+                                  13, NSFontWeightRegular);
     _apiService = [[NSPopUpButton alloc] init];
     [_apiService addItemsWithTitles:@[ @"USDA", @"Edamam", @"Spoonacular" ]];
     _apiKeyField = [[NSSecureTextField alloc] init];
     _apiKeyField.placeholderString = @"Ключ API";
-    [_apiKeyField.widthAnchor constraintEqualToConstant:280].active = YES;
-    return [self wrap:[self column:@[
-        HALabel(@"Сервисы", 26, NSFontWeightSemibold),
+    [self styleField:_apiKeyField width:280];
+    NSStackView *actions = [NSStackView stackViewWithViews:@[
+        HAPrimaryButton(@"Проверить модели", self, @selector(verifyModels:)),
+        HASecondaryButton(@"Скачать и запустить модели", self, @selector(bootstrapModels:)),
+        HASecondaryButton(@"Проверить обновления", self, @selector(checkUpdates:)),
+    ]];
+    actions.spacing = 8;
+    NSStackView *exports = [NSStackView stackViewWithViews:@[
+        HASecondaryButton(@"Экспорт CSV", self, @selector(exportCSV:)),
+        HASecondaryButton(@"Экспорт PDF", self, @selector(exportPDF:)),
+    ]];
+    exports.spacing = 8;
+    NSStackView *form = [self column:@[
         _servicesStatus,
-        HAButton(@"Проверить модели", self, @selector(verifyModels:)),
-        HAButton(@"Скачать и запустить модели", self, @selector(bootstrapModels:)),
-        HAButton(@"Проверить обновления", self, @selector(checkUpdates:)),
-        HAButton(@"Экспорт CSV", self, @selector(exportCSV:)),
-        HAButton(@"Экспорт PDF", self, @selector(exportPDF:)),
-        HALabel(@"Ключ внешнего сервиса", 12, NSFontWeightRegular),
-        _apiService,
-        _apiKeyField,
-        HAButton(@"Сохранить ключ", self, @selector(saveAPIKey:)),
+        actions,
+        exports,
+        HAFormRow(@"Сервис", _apiService),
+        HAFormRow(@"Ключ API", _apiKeyField),
+        HAPrimaryButton(@"Сохранить ключ", self, @selector(saveAPIKey:)),
+    ]];
+    return [self wrap:[self column:@[
+        HAPageHeader(@"Сервисы", @"Модели, обновления, экспорт и ключи внешних сервисов.", @"slider.horizontal.3", NSColor.systemGrayColor),
+        HAInsetCard(form),
     ]]];
 }
 
-- (void)verifyModels:(id)sender {
-    (void)sender;
-    _servicesStatus.stringValue = HAVerifyModels()[@"message"];
+- (void)showModelWindowTitle:(NSString *)title body:(NSString *)body percent:(NSInteger)percent busy:(BOOL)busy {
+    if (!_modelWindow) {
+        _modelWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 210)
+                                                   styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+        _modelWindow.title = @"Модели HealthAI";
+        _modelWindow.releasedWhenClosed = NO;
+        NSView *content = _modelWindow.contentView;
+        _modelTitle = [NSTextField labelWithString:@""];
+        _modelTitle.font = [NSFont systemFontOfSize:18 weight:NSFontWeightSemibold];
+        _modelTitle.frame = NSMakeRect(24, 160, 452, 26);
+        _modelBody = [NSTextField wrappingLabelWithString:@""];
+        _modelBody.font = [NSFont systemFontOfSize:13];
+        _modelBody.textColor = NSColor.secondaryLabelColor;
+        _modelBody.frame = NSMakeRect(24, 88, 452, 64);
+        _modelBar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(24, 56, 452, 16)];
+        _modelBar.minValue = 0;
+        _modelBar.maxValue = 100;
+        _modelBar.indeterminate = NO;
+        NSButton *close = [NSButton buttonWithTitle:@"Закрыть" target:self action:@selector(closeModelWindow:)];
+        close.frame = NSMakeRect(376, 16, 100, 28);
+        [content addSubview:_modelTitle];
+        [content addSubview:_modelBody];
+        [content addSubview:_modelBar];
+        [content addSubview:close];
+    }
+    _modelTitle.stringValue = title ?: @"";
+    _modelBody.stringValue = body ?: @"";
+    _modelBar.doubleValue = percent;
+    _modelBusy = busy;
+    [_modelWindow center];
+    [_modelWindow makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
 }
 
-- (void)bootstrapModels:(id)sender {
+- (void)closeModelWindow:(id)sender {
     (void)sender;
-    _servicesStatus.stringValue = @"Готовлю модели...";
+    if (_modelBusy) {
+        return;
+    }
+    [_modelWindow orderOut:nil];
+}
+
+- (void)downloadModelsIntoWindow {
+    [self showModelWindowTitle:@"Модели сейчас будут загружаться"
+                          body:@"Проверка показала, что модели ещё не готовы. HealthAI скачивает и запускает их сам."
+                       percent:4
+                          busy:YES];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *error = nil;
-        BOOL ok = HAEnsureModels(^(NSInteger percent, NSString *message) {
-            (void)percent;
+        BOOL ok = HAPrepareWorkspace(^(NSInteger percent, NSString *message) {
             dispatch_async(dispatch_get_main_queue(), ^{
+                [self showModelWindowTitle:@"Загрузка моделей"
+                                      body:message ?: @"Идёт подготовка моделей..."
+                                   percent:percent
+                                      busy:YES];
                 self->_servicesStatus.stringValue = message ?: @"";
             });
         }, &error);
         dispatch_async(dispatch_get_main_queue(), ^{
-            self->_servicesStatus.stringValue = ok ? HAVerifyModels()[@"message"] : (error.localizedDescription ?: @"Не удалось подготовить модели");
+            NSDictionary *check = HAVerifyModels();
+            NSString *body = ok ? [NSString stringWithFormat:@"Модели загружены.\n%@", check[@"message"]]
+                                : (error.localizedDescription ?: check[@"message"] ?: @"Не удалось подготовить модели");
+            [self showModelWindowTitle:ok ? @"Модели загружены" : @"Модели подготовлены не полностью"
+                                  body:body
+                               percent:ok ? 100 : 0
+                                  busy:NO];
+            self->_servicesStatus.stringValue = check[@"message"];
         });
     });
+}
+
+- (void)verifyModels:(id)sender {
+    (void)sender;
+    [self showModelWindowTitle:@"Проверяю модели" body:@"Сейчас откроется результат проверки." percent:8 busy:YES];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *files = HAInspectWorkspace();
+        NSDictionary *check = HAVerifyModels();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([check[@"ok"] boolValue] && [files[@"database_ok"] boolValue]) {
+                [self showModelWindowTitle:@"Модели загружены"
+                                      body:check[@"message"]
+                                   percent:100
+                                      busy:NO];
+                self->_servicesStatus.stringValue = check[@"message"];
+                return;
+            }
+            [self downloadModelsIntoWindow];
+        });
+    });
+}
+
+- (void)bootstrapModels:(id)sender {
+    (void)sender;
+    [self downloadModelsIntoWindow];
 }
 
 - (void)exportCSV:(id)sender {
@@ -1207,13 +1835,6 @@ static NSString *HAGoalTitle(NSString *goal) {
     BOOL ok = HASaveAPIKey(ids[(NSUInteger)_apiService.indexOfSelectedItem], _apiKeyField.stringValue, &error);
     _apiKeyField.stringValue = @"";
     _servicesStatus.stringValue = ok ? HALoadAPIStatus()[@"message"] : (error.localizedDescription ?: @"Не удалось сохранить ключ");
-}
-
-- (NSView *)simplePage:(NSString *)title text:(NSString *)text {
-    return [self wrap:[self column:@[
-        HALabel(title, 26, NSFontWeightSemibold),
-        HALabel(text, 14, NSFontWeightRegular),
-    ]]];
 }
 
 - (void)checkUpdates:(id)sender {
